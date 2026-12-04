@@ -1,6 +1,6 @@
 {
   "name": "prometheus-sync",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Prometheus Sync — Standalone P2P WebRTC + TinyBase CRDT + Calibrated Clock synchronization kernel SDK",
   "keywords": [
     "webrtc",
