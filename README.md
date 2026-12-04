@@ -2,6 +2,8 @@
 
 **Prometheus Sync (普罗米修斯)** — 独立、零框架依赖（无 Vue / Pinia）的 P2P WebRTC + TinyBase CRDT + 单调校准时钟同步内核 SDK。
 
+> **项目定位**：面向“单权威主机 + 多移动/桌面终端”离线优先协作场景的**通用同步内核**，负责双栈信令、主备选举、ECDH+SAS 门禁、穿透兜底与 CRDT 同步，不包含 UI 组件、业务表 Schema 或服务端实现。完整定位边界与全量接口参考请查阅 **[`API.md`](API.md)**。
+
 ## 特性
 
 - **双栈混合信令 (`SignalingChannel`)**：支持公网 MQTT Failover（EMQX / HiveMQ / Mosquitto）与局域网 WebSocket（`/ws/signal/{room}`）双发、PBKDF2 + HMAC-SHA256 防篡改签名、`NonceLruCache` 防重放及保留任期信标（`epoch_beacon`）。

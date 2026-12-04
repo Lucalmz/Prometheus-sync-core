@@ -74,6 +74,7 @@
   "files": [
     "dist",
     "README.md",
+    "API.md",
     "LICENSE"
   ],
   "sideEffects": false,
