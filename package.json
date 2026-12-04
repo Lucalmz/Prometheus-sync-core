@@ -1,0 +1,111 @@
+{
+  "name": "prometheus-sync",
+  "version": "0.1.0",
+  "description": "Prometheus Sync — Standalone P2P WebRTC + TinyBase CRDT + Calibrated Clock synchronization kernel SDK",
+  "keywords": [
+    "webrtc",
+    "crdt",
+    "tinybase",
+    "mqtt",
+    "p2p",
+    "offline-first",
+    "sync",
+    "prometheus-sync"
+  ],
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./sync": {
+      "types": "./dist/sync/index.d.ts",
+      "import": "./dist/sync/index.js"
+    },
+    "./sync/*": {
+      "types": "./dist/sync/*.d.ts",
+      "import": "./dist/sync/*.js"
+    },
+    "./webrtc": {
+      "types": "./dist/webrtc/index.d.ts",
+      "import": "./dist/webrtc/index.js"
+    },
+    "./webrtc/*": {
+      "types": "./dist/webrtc/*.d.ts",
+      "import": "./dist/webrtc/*.js"
+    },
+    "./crdt": {
+      "types": "./dist/crdt/index.d.ts",
+      "import": "./dist/crdt/index.js"
+    },
+    "./crdt/*": {
+      "types": "./dist/crdt/*.d.ts",
+      "import": "./dist/crdt/*.js"
+    },
+    "./clock": {
+      "types": "./dist/clock/index.d.ts",
+      "import": "./dist/clock/index.js"
+    },
+    "./clock/*": {
+      "types": "./dist/clock/*.d.ts",
+      "import": "./dist/clock/*.js"
+    },
+    "./transport": {
+      "types": "./dist/transport/index.d.ts",
+      "import": "./dist/transport/index.js"
+    },
+    "./transport/*": {
+      "types": "./dist/transport/*.d.ts",
+      "import": "./dist/transport/*.js"
+    },
+    "./utils": {
+      "types": "./dist/utils/index.d.ts",
+      "import": "./dist/utils/index.js"
+    },
+    "./utils/*": {
+      "types": "./dist/utils/*.d.ts",
+      "import": "./dist/utils/*.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "sideEffects": false,
+  "scripts": {
+    "type-check": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "build": "tsup",
+    "prepublishOnly": "npm run type-check && npm test && npm run build"
+  },
+  "dependencies": {
+    "mqtt": "^5.15.2",
+    "tinybase": "^10.1.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.13.3",
+    "@vitest/coverage-v8": "^2.1.9",
+    "happy-dom": "^15.11.7",
+    "tsup": "^8.5.0",
+    "typescript": "~6.0.0",
+    "vitest": "^2.1.9"
+  },
+  "engines": {
+    "node": ">=22.18.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Lucalmz/Prometheus-sync-core.git"
+  },
+  "homepage": "https://github.com/Lucalmz/Prometheus-sync-core#readme",
+  "bugs": {
+    "url": "https://github.com/Lucalmz/Prometheus-sync-core/issues"
+  }
+}

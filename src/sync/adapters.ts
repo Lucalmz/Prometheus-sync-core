@@ -1,0 +1,399 @@
+import {
+  deriveFallbackPublicKeyHex,
+  exportEcdhPublicKey,
+  generateEcdhKeyPair,
+  generateNonce
+} from '../utils/crypto'
+import { getSyncNamespaceConfig } from './namespaceConfig'
+import type { SyncDirectMessage, SyncRecordPayload } from './protocol'
+
+export interface SyncIdentityInfo {
+  userId?: string
+  username?: string
+  token?: string
+}
+
+export interface SyncDeviceIdentity {
+  deviceId: string
+  keyPair: CryptoKeyPair | null
+  publicKeyHex: string
+  signingKeyPair?: CryptoKeyPair | null
+  signingPubKey?: string
+  createdAt: number
+}
+
+export interface SyncPeerTrustRecord {
+  eventId: string
+  userId: string
+  username: string
+  deviceId: string
+  publicKeyHex: string
+  firstSeenAt: number
+  lastSeenAt: number
+  trustedAt: number
+  trustLevel: 'TOFU_TRUSTED' | 'MANUAL_VERIFIED'
+}
+
+export type SyncTrustEvaluationResult =
+  | {
+      status: 'TRUSTED_MATCH'
+      record: SyncPeerTrustRecord
+    }
+  | {
+      status: 'TOFU_FIRST_SEEN'
+      isNewDeviceForUser: boolean
+      existingDeviceCount: number
+      notice: string
+    }
+  | {
+      status: 'KEY_ROTATION_ALERT'
+      level: 'WARNING' | 'CRITICAL'
+      previousKeyHex: string
+      reason: string
+      message: string
+    }
+  | {
+      status: 'MULTI_USER_DEVICE_SWITCH'
+      existingRecord: SyncPeerTrustRecord
+      requestedUserId: string
+      requestedUsername: string
+      message: string
+    }
+
+export interface SyncNetworkInfo {
+  primaryIp?: string
+  allIps?: string[]
+  primaryIpv6?: string | null
+  allIpv6s?: string[]
+}
+
+export interface CrdtLoadStateResponse {
+  exists: boolean
+  eventId: string
+  hostEpoch: number
+  snapshotRevision: number
+  snapshot: unknown | null
+  updatedAt?: string | null
+}
+
+export interface CrdtSaveStateRequest {
+  hostEpoch: number
+  snapshotRevision: number
+  snapshot: unknown
+  dirtyRows: Record<string, string[]>
+  fullProjection?: boolean
+}
+
+export interface CrdtSaveStateResponse {
+  saved: boolean
+  stale?: boolean
+  error?: string
+  eventId: string
+  hostEpoch: number
+  snapshotRevision: number
+  projectedCounts?: Record<string, number>
+}
+
+export interface CrdtHttpTransport {
+  loadState: (eventId: string) => Promise<CrdtLoadStateResponse | null>
+  saveState: (
+    eventId: string,
+    payload: CrdtSaveStateRequest,
+    options?: { keepalive?: boolean }
+  ) => Promise<CrdtSaveStateResponse>
+}
+
+export interface WebRtcCustomHandlerContext {
+  isHostMode: () => boolean
+  currentInviteCode: () => string
+  getCurrentEventId?: () => string
+  sendMessage: (msg: any, targetId?: string) => Promise<void>
+  callbacks: Record<string, any>
+  [key: string]: any
+}
+
+export interface WebRtcCustomMessageHandler {
+  id: string
+  canHandle: (type: string | undefined) => boolean
+  handle: (ctx: WebRtcCustomHandlerContext, msg: any, senderId?: string) => Promise<boolean>
+  clearState?: () => void
+}
+
+export interface SyncIdentityAdapter {
+  getIdentity: () => SyncIdentityInfo | null
+  getAuthToken: () => string | null
+  getHandshakeTicket: (
+    roomCode: string,
+    ecdhPublicKey: string
+  ) => Promise<{ ticket: string; expiresIn?: number } | null>
+  verifyTicket: (
+    ticket: string,
+    roomCode: string,
+    ecdhPublicKey: string
+  ) => Promise<{ valid: boolean; userId?: string; username?: string; eventId?: string; error?: string }>
+  verifyToken: (token: string) => Promise<{ valid: boolean; userId?: string; username?: string }>
+  authenticateCredentials?: (
+    username: string,
+    password: string
+  ) => Promise<{ id: string; username: string; token?: string }>
+}
+
+export interface SyncSnapshotAdapter {
+  fetchSnapshot?: (roomId: string) => Promise<CrdtLoadStateResponse | null>
+  pushSnapshot?: (
+    roomId: string,
+    payload: CrdtSaveStateRequest,
+    options?: { keepalive?: boolean }
+  ) => Promise<CrdtSaveStateResponse>
+}
+
+export interface SyncPlatformAdapter {
+  isMobileDevice: () => boolean
+  isStaticCloudHost: () => boolean
+  getNetworkInfo?: () => Promise<SyncNetworkInfo | null>
+  registerBeforeLogoutHook: (hook: () => Promise<void> | void) => () => void
+}
+
+export interface SyncTrustAdapter {
+  getOrCreateDeviceIdentity: () => Promise<SyncDeviceIdentity>
+  evaluatePeerKeyTrust: (params: {
+    eventId: string
+    userId: string
+    username: string
+    deviceId: string
+    publicKeyHex: string
+    isInSessionFlapping?: boolean
+  }) => Promise<SyncTrustEvaluationResult>
+  savePeerTrustRecord: (record: SyncPeerTrustRecord) => Promise<void>
+}
+
+export interface SyncNotificationsAdapter {
+  onDirectMessageReceived?: (msg: SyncDirectMessage) => void
+}
+
+export interface SyncRecordsAdapter {
+  persistSyncedRecords?: (records: SyncRecordPayload[]) => Promise<void>
+}
+
+export interface SyncWebRtcAdapter {
+  blockedSignalingTypes?: readonly string[]
+  customMessageHandlers?: WebRtcCustomMessageHandler[]
+}
+
+export interface SyncCrdtAdapter {
+  excludedDiffTables?: readonly string[]
+}
+
+export interface SyncHostAdapters {
+  identity: SyncIdentityAdapter
+  snapshot: SyncSnapshotAdapter
+  platform: SyncPlatformAdapter
+  trust: SyncTrustAdapter
+  notifications: SyncNotificationsAdapter
+  records: SyncRecordsAdapter
+  webrtc: SyncWebRtcAdapter
+  crdt: SyncCrdtAdapter
+}
+
+export interface PartialSyncHostAdapters {
+  identity?: Partial<SyncIdentityAdapter>
+  snapshot?: Partial<SyncSnapshotAdapter>
+  platform?: Partial<SyncPlatformAdapter>
+  trust?: Partial<SyncTrustAdapter>
+  notifications?: Partial<SyncNotificationsAdapter>
+  records?: Partial<SyncRecordsAdapter>
+  webrtc?: Partial<SyncWebRtcAdapter>
+  crdt?: Partial<SyncCrdtAdapter>
+}
+
+let defaultDeviceIdentity: SyncDeviceIdentity | null = null
+const defaultTrustedPeers = new Map<string, SyncPeerTrustRecord>()
+
+function readDefaultIdentityFromStorage(): SyncIdentityInfo | null {
+  if (typeof localStorage === 'undefined') return null
+  try {
+    const raw = localStorage.getItem(getSyncNamespaceConfig().storageKeys.authUser)
+    if (!raw) return null
+    const parsed = JSON.parse(raw) as Record<string, unknown>
+    if (!parsed || typeof parsed !== 'object') return null
+    return {
+      userId: typeof parsed.id === 'string' ? parsed.id : typeof parsed.userId === 'string' ? parsed.userId : undefined,
+      username: typeof parsed.username === 'string' ? parsed.username : undefined,
+      token: typeof parsed.token === 'string' ? parsed.token : undefined
+    }
+  } catch {
+    return null
+  }
+}
+
+async function getOrCreateDefaultDeviceIdentity(): Promise<SyncDeviceIdentity> {
+  if (defaultDeviceIdentity) return defaultDeviceIdentity
+  const deviceId = `dev_${Date.now().toString(36)}_${generateNonce(6)}`
+  let keyPair: CryptoKeyPair | null = null
+  let publicKeyHex = ''
+  try {
+    keyPair = await generateEcdhKeyPair()
+    publicKeyHex = await exportEcdhPublicKey(keyPair.publicKey)
+  } catch {
+    publicKeyHex = deriveFallbackPublicKeyHex(deviceId)
+  }
+  defaultDeviceIdentity = {
+    deviceId,
+    keyPair,
+    publicKeyHex,
+    createdAt: Date.now()
+  }
+  return defaultDeviceIdentity
+}
+
+async function evaluateDefaultPeerKeyTrust(params: {
+  eventId: string
+  userId: string
+  username: string
+  deviceId: string
+  publicKeyHex: string
+  isInSessionFlapping?: boolean
+}): Promise<SyncTrustEvaluationResult> {
+  const key = `${params.eventId}::${params.userId || 'anon'}::${params.deviceId}`
+  const existing = defaultTrustedPeers.get(key)
+  if (!existing) {
+    return {
+      status: 'TOFU_FIRST_SEEN',
+      isNewDeviceForUser: false,
+      existingDeviceCount: 0,
+      notice: 'First-seen peer trusted via in-memory TOFU'
+    }
+  }
+  if (existing.publicKeyHex === params.publicKeyHex) {
+    return { status: 'TRUSTED_MATCH', record: existing }
+  }
+  return {
+    status: 'KEY_ROTATION_ALERT',
+    level: params.isInSessionFlapping ? 'CRITICAL' : 'WARNING',
+    previousKeyHex: existing.publicKeyHex,
+    reason: 'Peer public key changed',
+    message: 'Peer ECDH public key rotated since previous session'
+  }
+}
+
+async function saveDefaultPeerTrustRecord(record: SyncPeerTrustRecord): Promise<void> {
+  const key = `${record.eventId}::${record.userId || 'anon'}::${record.deviceId}`
+  defaultTrustedPeers.set(key, record)
+}
+
+export function createDefaultSyncHostAdapters(): SyncHostAdapters {
+  return {
+    identity: {
+      getIdentity: readDefaultIdentityFromStorage,
+      getAuthToken: () => readDefaultIdentityFromStorage()?.token ?? null,
+      getHandshakeTicket: async () => null,
+      verifyTicket: async () => ({ valid: false, error: 'Ticket verifier not configured' }),
+      verifyToken: async () => ({ valid: false }),
+      authenticateCredentials: async () => {
+        throw new Error('Credential authentication adapter not configured')
+      }
+    },
+    snapshot: {},
+    platform: {
+      isMobileDevice: () => false,
+      isStaticCloudHost: () => false,
+      getNetworkInfo: async () => null,
+      registerBeforeLogoutHook: () => () => {}
+    },
+    trust: {
+      getOrCreateDeviceIdentity: getOrCreateDefaultDeviceIdentity,
+      evaluatePeerKeyTrust: evaluateDefaultPeerKeyTrust,
+      savePeerTrustRecord: saveDefaultPeerTrustRecord
+    },
+    notifications: {},
+    records: {},
+    webrtc: {
+      blockedSignalingTypes: [
+        'SYNC_DATA',
+        'DIRECT_MESSAGE',
+        'REQUEST_SYNC',
+        'ACK_SYNC',
+        'CRDT_SYNC_MSG',
+        'CRDT_SYNC_CHUNK'
+      ],
+      customMessageHandlers: []
+    },
+    crdt: {
+      excludedDiffTables: ['member_identities']
+    }
+  }
+}
+
+let activeHostAdapters: SyncHostAdapters = createDefaultSyncHostAdapters()
+const dynamicHandlers = new Map<string, WebRtcCustomMessageHandler>()
+
+export function getSyncHostAdapters(): SyncHostAdapters {
+  return activeHostAdapters
+}
+
+export function configureSyncHostAdapters(partial: PartialSyncHostAdapters): SyncHostAdapters {
+  const prev = activeHostAdapters
+  activeHostAdapters = {
+    identity: { ...prev.identity, ...(partial.identity ?? {}) },
+    snapshot: { ...prev.snapshot, ...(partial.snapshot ?? {}) },
+    platform: { ...prev.platform, ...(partial.platform ?? {}) },
+    trust: { ...prev.trust, ...(partial.trust ?? {}) },
+    notifications: { ...prev.notifications, ...(partial.notifications ?? {}) },
+    records: { ...prev.records, ...(partial.records ?? {}) },
+    webrtc: {
+      ...prev.webrtc,
+      ...(partial.webrtc ?? {}),
+      blockedSignalingTypes: partial.webrtc?.blockedSignalingTypes ?? prev.webrtc.blockedSignalingTypes,
+      customMessageHandlers: partial.webrtc?.customMessageHandlers ?? prev.webrtc.customMessageHandlers
+    },
+    crdt: {
+      ...prev.crdt,
+      ...(partial.crdt ?? {}),
+      excludedDiffTables: partial.crdt?.excludedDiffTables ?? prev.crdt.excludedDiffTables
+    }
+  }
+  return activeHostAdapters
+}
+
+export function resetSyncHostAdapters(): SyncHostAdapters {
+  clearWebRtcMessageHandlerStates()
+  dynamicHandlers.clear()
+  defaultDeviceIdentity = null
+  defaultTrustedPeers.clear()
+  activeHostAdapters = createDefaultSyncHostAdapters()
+  return activeHostAdapters
+}
+
+export function registerWebRtcMessageHandler(handler: WebRtcCustomMessageHandler): () => void {
+  dynamicHandlers.set(handler.id, handler)
+  return () => {
+    unregisterWebRtcMessageHandler(handler.id)
+  }
+}
+
+export function unregisterWebRtcMessageHandler(id: string): void {
+  const existing = dynamicHandlers.get(id)
+  existing?.clearState?.()
+  dynamicHandlers.delete(id)
+}
+
+export function getWebRtcMessageHandlers(): WebRtcCustomMessageHandler[] {
+  const configured = activeHostAdapters.webrtc.customMessageHandlers ?? []
+  if (dynamicHandlers.size === 0) {
+    return [...configured]
+  }
+  const merged = new Map<string, WebRtcCustomMessageHandler>()
+  for (const h of configured) {
+    merged.set(h.id, h)
+  }
+  for (const h of dynamicHandlers.values()) {
+    merged.set(h.id, h)
+  }
+  return Array.from(merged.values())
+}
+
+export function clearWebRtcMessageHandlerStates(): void {
+  for (const h of getWebRtcMessageHandlers()) {
+    h.clearState?.()
+  }
+}
