@@ -2,6 +2,9 @@ node_modules/
 dist/
 coverage/
 .idea/
+website/node_modules/
+website/.vitepress/cache/
+website/.vitepress/dist/
 *.tsbuildinfo
 .DS_Store
 Thumbs.db

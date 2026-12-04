@@ -1,0 +1,210 @@
+:root {
+  --vp-c-brand-1: #0284c7;
+  --vp-c-brand-2: #0369a1;
+  --vp-c-brand-3: #075985;
+  --vp-c-brand-soft: rgba(2, 132, 199, 0.12);
+
+  --pm-accent: #b45309;
+  --pm-accent-soft: rgba(217, 119, 6, 0.14);
+  --pm-surface: #f8fafc;
+  --pm-surface-elevated: #ffffff;
+  --pm-border: #cbd5e1;
+  --pm-border-strong: #64748b;
+  --pm-text-strong: #0f172a;
+  --pm-text-muted: #475569;
+  --pm-ok: #047857;
+  --pm-ok-bg: rgba(4, 120, 87, 0.1);
+  --pm-warn: #b45309;
+  --pm-warn-bg: rgba(180, 83, 9, 0.12);
+  --pm-danger: #b91c1c;
+  --pm-danger-bg: rgba(185, 28, 28, 0.1);
+  --pm-code-bg: #0f172a;
+  --pm-code-fg: #f8fafc;
+}
+
+.dark {
+  --vp-c-brand-1: #38bdf8;
+  --vp-c-brand-2: #0ea5e9;
+  --vp-c-brand-3: #7dd3fc;
+  --vp-c-brand-soft: rgba(56, 189, 248, 0.16);
+
+  --pm-accent: #fbbf24;
+  --pm-accent-soft: rgba(251, 191, 36, 0.16);
+  --pm-surface: #0b1220;
+  --pm-surface-elevated: #111b2e;
+  --pm-border: #334155;
+  --pm-border-strong: #64748b;
+  --pm-text-strong: #f1f5f9;
+  --pm-text-muted: #cbd5e1;
+  --pm-ok: #34d399;
+  --pm-ok-bg: rgba(52, 211, 153, 0.14);
+  --pm-warn: #fbbf24;
+  --pm-warn-bg: rgba(251, 191, 36, 0.14);
+  --pm-danger: #f87171;
+  --pm-danger-bg: rgba(248, 113, 113, 0.14);
+  --pm-code-bg: #020617;
+  --pm-code-fg: #e2e8f0;
+}
+
+.pm-page-shell {
+  max-width: 1200px;
+  margin-inline: auto;
+  padding-inline: 24px;
+  padding-block: 32px 72px;
+}
+
+.pm-section {
+  margin-block-start: 64px;
+}
+
+.pm-section-head {
+  margin-block-end: 24px;
+}
+
+.pm-eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.78rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--vp-c-brand-2);
+  background: var(--vp-c-brand-soft);
+  border: 1px solid var(--vp-c-brand-1);
+  border-radius: 999px;
+  padding: 4px 12px;
+}
+
+.dark .pm-eyebrow {
+  color: var(--vp-c-brand-1);
+}
+
+.pm-section-title {
+  margin-block: 12px 8px;
+  font-size: clamp(1.55rem, 2.5vw, 2.15rem);
+  font-weight: 800;
+  line-height: 1.25;
+  color: var(--pm-text-strong);
+}
+
+.pm-section-desc {
+  margin: 0;
+  max-width: 72ch;
+  font-size: 1.02rem;
+  line-height: 1.65;
+  color: var(--pm-text-muted);
+}
+
+.pm-card {
+  background: var(--pm-surface-elevated);
+  border: 1px solid var(--pm-border);
+  border-radius: 14px;
+  padding: 20px;
+}
+
+.pm-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-inline-size: 44px;
+  min-block-size: 38px;
+  padding: 8px 16px;
+  border-radius: 10px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--pm-border-strong);
+  background: var(--pm-surface-elevated);
+  color: var(--pm-text-strong);
+  text-decoration: none;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.pm-btn:hover {
+  border-color: var(--vp-c-brand-1);
+}
+
+.pm-btn:focus-visible {
+  outline: 3px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
+}
+
+.pm-btn-primary {
+  background: var(--vp-c-brand-2);
+  border-color: var(--vp-c-brand-2);
+  color: #ffffff;
+}
+
+.dark .pm-btn-primary {
+  background: #0284c7;
+  border-color: #38bdf8;
+  color: #ffffff;
+}
+
+.pm-btn-primary:hover {
+  background: var(--vp-c-brand-3);
+}
+
+.pm-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 20px;
+}
+
+.pm-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 18px;
+}
+
+.pm-grid-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 960px) {
+  .pm-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .pm-grid-3 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 680px) {
+  .pm-page-shell {
+    padding-inline: 16px;
+  }
+  .pm-grid-2,
+  .pm-grid-3,
+  .pm-grid-4 {
+    grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .pm-hover-lift {
+    transition: transform 0.2s ease, border-color 0.2s ease;
+  }
+  .pm-hover-lift:hover {
+    transform: translateY(-2px);
+  }
+}
+
+@media (forced-colors: active) {
+  .pm-card,
+  .pm-btn,
+  .pm-eyebrow {
+    border: 2px solid CanvasText;
+    background: Canvas;
+    color: CanvasText;
+  }
+  .pm-btn-primary {
+    border-color: Highlight;
+    background: Highlight;
+    color: HighlightText;
+  }
+}
