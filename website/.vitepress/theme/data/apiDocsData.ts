@@ -1,3 +1,6 @@
+import { DOC_GROUP_LABELS_ZH, DOC_PAGE_OVERLAYS_ZH } from './apiDocsDataZh'
+import type { PrometheusLocale } from '../utils/locale'
+
 export interface ApiParam {
   name: string
   type: string
@@ -767,4 +770,53 @@ export function getFlatDocPages(): DocPage[] {
 
 export function findDocPage(id?: string): DocPage {
   return DOC_PAGES.find((p) => p.id === id) ?? DOC_PAGES[0]!
+}
+
+export function getDocGroups(locale: PrometheusLocale): DocGroup[] {
+  if (locale === 'en') return DOC_GROUPS
+  return DOC_GROUPS.map((group) => ({
+    ...group,
+    label: DOC_GROUP_LABELS_ZH[group.id] ?? group.label,
+    items: group.items.map((item) => ({
+      ...item,
+      title: DOC_PAGE_OVERLAYS_ZH[item.id]?.title ?? item.title
+    }))
+  }))
+}
+
+export function localizeDocPage(page: DocPage, locale: PrometheusLocale): DocPage {
+  if (locale === 'en') return page
+  const ov = DOC_PAGE_OVERLAYS_ZH[page.id]
+  if (!ov) return page
+  return {
+    ...page,
+    title: ov.title,
+    lead: ov.lead,
+    sections: page.sections.map((sec) => {
+      const sOv = ov.sections?.[sec.id]
+      if (!sOv) return sec
+      return {
+        ...sec,
+        heading: sOv.heading ?? sec.heading,
+        summary: sOv.summary ?? sec.summary,
+        returns: sOv.returns ?? sec.returns,
+        notes: sOv.notes ?? sec.notes,
+        params: sec.params?.map((param) => ({
+          ...param,
+          description: sOv.params?.[param.name] ?? param.description
+        })),
+        table:
+          sec.table && sOv.table
+            ? {
+                headers: sOv.table.headers ?? sec.table.headers,
+                rows: sOv.table.rows ?? sec.table.rows
+              }
+            : sec.table
+      }
+    })
+  }
+}
+
+export function findLocalizedDocPage(id: string | undefined, locale: PrometheusLocale): DocPage {
+  return localizeDocPage(findDocPage(id), locale)
 }

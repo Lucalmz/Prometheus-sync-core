@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 
 const props = withDefaults(
   defineProps<{
@@ -23,18 +23,26 @@ const rootEl = ref<HTMLElement | null>(null)
 let observer: IntersectionObserver | null = null
 let rafId: number | null = null
 let startTimer: ReturnType<typeof setTimeout> | null = null
-let started = false
+let hasMounted = false
 
-function runScramble(): void {
-  if (started) return
-  started = true
+function cancelPending(): void {
+  if (startTimer) {
+    clearTimeout(startTimer)
+    startTimer = null
+  }
+  if (rafId !== null) {
+    window.cancelAnimationFrame(rafId)
+    rafId = null
+  }
+}
 
-  const target = props.text
+function runScramble(target: string, durationMs = props.duration): void {
+  cancelPending()
   const total = target.length
   const start = performance.now()
 
   const tick = (now: number) => {
-    const t = Math.min(1, (now - start) / props.duration)
+    const t = Math.min(1, (now - start) / durationMs)
     const revealed = Math.floor(t * total)
     let out = ''
     for (let i = 0; i < total; i++) {
@@ -63,7 +71,25 @@ function runScramble(): void {
   rafId = window.requestAnimationFrame(tick)
 }
 
+watch(
+  () => props.text,
+  (next) => {
+    if (!hasMounted || typeof window === 'undefined') {
+      display.value = next
+      return
+    }
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      cancelPending()
+      display.value = next
+      return
+    }
+    // Snappier decode when switching language so UI feedback feels immediate.
+    runScramble(next, 360)
+  }
+)
+
 onMounted(() => {
+  hasMounted = true
   if (typeof window === 'undefined') return
   if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
     display.value = props.text
@@ -72,9 +98,9 @@ onMounted(() => {
 
   const trigger = () => {
     if (props.delay > 0) {
-      startTimer = setTimeout(runScramble, props.delay)
+      startTimer = setTimeout(() => runScramble(props.text), props.delay)
     } else {
-      runScramble()
+      runScramble(props.text)
     }
   }
 
@@ -98,8 +124,7 @@ onMounted(() => {
 
 onUnmounted(() => {
   observer?.disconnect()
-  if (startTimer) clearTimeout(startTimer)
-  if (rafId !== null) window.cancelAnimationFrame(rafId)
+  cancelPending()
 })
 </script>
 

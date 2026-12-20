@@ -3,9 +3,9 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import TerminalNavbar from './TerminalNavbar.vue'
 import {
-  DOC_GROUPS,
   DOC_PAGES,
-  findDocPage,
+  findLocalizedDocPage,
+  getDocGroups,
   type DocGroup
 } from '../data/apiDocsData'
 import {
@@ -15,6 +15,7 @@ import {
   AI_GUIDE_STATS
 } from '../data/aiGuideMarkdown'
 import { copyToClipboard, uniqueStatusMessage } from '../utils/clipboard'
+import { usePrometheusLocale } from '../utils/locale'
 
 const props = withDefaults(
   defineProps<{
@@ -23,57 +24,83 @@ const props = withDefaults(
   { initialPage: 'ai-guide' }
 )
 
+const { locale, isZh } = usePrometheusLocale()
+
 const activeId = ref(props.initialPage || 'ai-guide')
 const filterQuery = ref('')
 const sidebarOpen = ref(false)
 const filterInputEl = ref<HTMLInputElement | null>(null)
 const contentTopEl = ref<HTMLElement | null>(null)
 
-const aiCopyLabel = ref('[ copy markdown ]')
+const aiCopyState = ref<'idle' | 'ok' | 'fail'>('idle')
 const aiCopyStatus = ref('')
 const snippetCopyId = ref<string | null>(null)
 const snippetStatus = ref('')
 let aiCopyTimer: ReturnType<typeof setTimeout> | null = null
 let snippetTimer: ReturnType<typeof setTimeout> | null = null
 
-const activePage = computed(() => findDocPage(activeId.value))
+const aiCopyLabel = computed(() => {
+  if (aiCopyState.value === 'ok') return isZh.value ? '[ 已复制 ✓ ]' : '[ copied ✓ ]'
+  if (aiCopyState.value === 'fail') return isZh.value ? '[ 复制失败 ]' : '[ copy failed ]'
+  return isZh.value ? '[ 复制 Markdown ]' : '[ copy markdown ]'
+})
+
+const localizedGroups = computed<DocGroup[]>(() => getDocGroups(locale.value))
+const activePage = computed(() => findLocalizedDocPage(activeId.value, locale.value))
 const activeIndex = computed(() => DOC_PAGES.findIndex((p) => p.id === activePage.value.id))
-const prevPage = computed(() => (activeIndex.value > 0 ? DOC_PAGES[activeIndex.value - 1] : null))
+const prevPage = computed(() =>
+  activeIndex.value > 0 ? findLocalizedDocPage(DOC_PAGES[activeIndex.value - 1]!.id, locale.value) : null
+)
 const nextPage = computed(() =>
   activeIndex.value >= 0 && activeIndex.value < DOC_PAGES.length - 1
-    ? DOC_PAGES[activeIndex.value + 1]
+    ? findLocalizedDocPage(DOC_PAGES[activeIndex.value + 1]!.id, locale.value)
     : null
 )
 
 const filteredGroups = computed<DocGroup[]>(() => {
   const q = filterQuery.value.trim().toLowerCase()
-  if (!q) return DOC_GROUPS
-  return DOC_GROUPS.map((group) => ({
-    ...group,
-    items: group.items.filter((item) => {
-      const page = findDocPage(item.id)
-      const haystack = [
-        item.title,
-        group.label,
-        page.module ?? '',
-        page.lead,
-        ...page.sections.map((s) => `${s.heading} ${s.signature ?? ''} ${s.summary}`)
-      ]
-        .join(' ')
-        .toLowerCase()
-      return haystack.includes(q)
-    })
-  })).filter((g) => g.items.length > 0)
+  if (!q) return localizedGroups.value
+  return localizedGroups.value
+    .map((group) => ({
+      ...group,
+      items: group.items.filter((item) => {
+        const pageEn = findLocalizedDocPage(item.id, 'en')
+        const pageLoc = findLocalizedDocPage(item.id, locale.value)
+        const haystack = [
+          item.title,
+          group.label,
+          pageEn.title,
+          pageEn.module ?? '',
+          pageEn.lead,
+          pageLoc.lead,
+          ...pageEn.sections.map((s) => `${s.heading} ${s.signature ?? ''} ${s.summary}`),
+          ...pageLoc.sections.map((s) => `${s.heading} ${s.summary}`)
+        ]
+          .join(' ')
+          .toLowerCase()
+        return haystack.includes(q)
+      })
+    }))
+    .filter((g) => g.items.length > 0)
 })
 
 const aiSizeKb = computed(() => (AI_GUIDE_STATS.bytes / 1024).toFixed(1))
 
-const quickJumps = [
-  { id: 'quickstart', module: 'setup', title: 'Quickstart', desc: 'Install dependencies and mount your first CRDT room.' },
-  { id: 'adapters', module: 'sync', title: 'Host Adapters (8 Ports)', desc: 'Plug in auth, snapshots, platform checks, and plugins.' },
-  { id: 'runtime', module: 'sync', title: 'Room Runtime', desc: 'Coordinate WebRTC sessions, SAS gates, and recovery.' },
-  { id: 'webrtc-service', module: 'webrtc', title: 'WebRTC Service', desc: 'Direct session lifecycle, election, and transport APIs.' }
-]
+const quickJumps = computed(() =>
+  isZh.value
+    ? [
+        { id: 'quickstart', module: 'setup', title: '快速开始', desc: '安装运行时依赖并挂载首个 CRDT 房间。' },
+        { id: 'adapters', module: 'sync', title: '宿主适配器（8 组端口）', desc: '接入鉴权、快照、平台探测与自定义插件。' },
+        { id: 'runtime', module: 'sync', title: '房间运行时', desc: '编排 WebRTC 会话、SAS 门禁与弱网恢复。' },
+        { id: 'webrtc-service', module: 'webrtc', title: 'WebRTC 服务', desc: '直接控制会话生命周期、选举与传输诊断。' }
+      ]
+    : [
+        { id: 'quickstart', module: 'setup', title: 'Quickstart', desc: 'Install dependencies and mount your first CRDT room.' },
+        { id: 'adapters', module: 'sync', title: 'Host Adapters (8 Ports)', desc: 'Plug in auth, snapshots, platform checks, and plugins.' },
+        { id: 'runtime', module: 'sync', title: 'Room Runtime', desc: 'Coordinate WebRTC sessions, SAS gates, and recovery.' },
+        { id: 'webrtc-service', module: 'webrtc', title: 'WebRTC Service', desc: 'Direct session lifecycle, election, and transport APIs.' }
+      ]
+)
 
 function selectPage(id: string): void {
   activeId.value = id
@@ -107,10 +134,12 @@ function handleGlobalKeydown(e: KeyboardEvent): void {
 async function copyAiMarkdown(): Promise<void> {
   const ok = await copyToClipboard(AI_GUIDE_MARKDOWN)
   if (aiCopyTimer) clearTimeout(aiCopyTimer)
-  aiCopyLabel.value = ok ? '[ copied ✓ ]' : '[ copy failed ]'
-  aiCopyStatus.value = uniqueStatusMessage(ok ? 'Copied AI guide markdown' : 'Copy failed')
+  aiCopyState.value = ok ? 'ok' : 'fail'
+  aiCopyStatus.value = uniqueStatusMessage(
+    ok ? (isZh.value ? '已复制 AI 指南 Markdown' : 'Copied AI guide markdown') : isZh.value ? '复制失败' : 'Copy failed'
+  )
   aiCopyTimer = setTimeout(() => {
-    aiCopyLabel.value = '[ copy markdown ]'
+    aiCopyState.value = 'idle'
     aiCopyStatus.value = ''
   }, 1800)
 }
@@ -174,7 +203,7 @@ onUnmounted(() => {
       <aside
         class="prom-docs-sidebar prom-scroller"
         :class="{ 'is-open': sidebarOpen }"
-        aria-label="API directory"
+        :aria-label="isZh ? 'API 目录' : 'API directory'"
       >
         <div class="prom-sidebar-top">
           <div class="prom-filter-box">
@@ -184,14 +213,14 @@ onUnmounted(() => {
               v-model="filterQuery"
               type="search"
               class="prom-filter-input"
-              placeholder="Filter APIs..."
-              aria-label="Filter API documentation"
+              :placeholder="isZh ? '筛选 API...' : 'Filter APIs...'"
+              :aria-label="isZh ? '筛选 API 文档' : 'Filter API documentation'"
             />
           </div>
           <button
             type="button"
             class="prom-sidebar-close"
-            aria-label="Close directory"
+            :aria-label="isZh ? '关闭目录' : 'Close directory'"
             @click="sidebarOpen = false"
           >
             [×]
@@ -200,7 +229,7 @@ onUnmounted(() => {
 
         <nav class="prom-sidebar-nav">
           <div v-if="filteredGroups.length === 0" class="prom-sidebar-empty">
-            No matching symbols for "{{ filterQuery }}".
+            {{ isZh ? `未找到匹配 "${filterQuery}" 的条目。` : `No matching symbols for "${filterQuery}".` }}
           </div>
 
           <section v-for="group in filteredGroups" :key="group.id" class="prom-nav-group">
@@ -235,14 +264,14 @@ onUnmounted(() => {
 
           <!-- DOCS HOME: PURE-ENGLISH AI MARKDOWN -->
           <template v-if="activePage.isAiHome">
-            <section class="prom-ai-panel" aria-label="AI-ready Markdown guide">
+            <section class="prom-ai-panel" :aria-label="isZh ? '供 AI 读取的纯英文 Markdown 指南' : 'AI-ready Markdown guide'">
               <div class="prom-ai-toolbar">
                 <div class="prom-ai-meta">
                   <span class="prom-ai-file">{{ AI_GUIDE_FILENAME }}</span>
                   <span class="prom-ai-dot" aria-hidden="true">·</span>
-                  <span>pure english</span>
+                  <span>{{ isZh ? '纯英文 · 供 AI 读取' : 'pure english' }}</span>
                   <span class="prom-ai-dot" aria-hidden="true">·</span>
-                  <span>{{ AI_GUIDE_STATS.lines }} lines / {{ aiSizeKb }} KB</span>
+                  <span>{{ AI_GUIDE_STATS.lines }} {{ isZh ? '行' : 'lines' }} / {{ aiSizeKb }} KB</span>
                 </div>
 
                 <div class="prom-ai-actions">
@@ -258,7 +287,7 @@ onUnmounted(() => {
                     class="prom-ai-btn"
                     @click="downloadAiMarkdown"
                   >
-                    [ download .md ]
+                    {{ isZh ? '[ 下载 .md ]' : '[ download .md ]' }}
                   </button>
                   <a
                     :href="withBase(AI_GUIDE_DOWNLOAD_PATH)"
@@ -266,7 +295,7 @@ onUnmounted(() => {
                     rel="noopener noreferrer"
                     class="prom-ai-btn prom-ai-raw-link"
                   >
-                    [ raw ]
+                    {{ isZh ? '[ 源文件 ]' : '[ raw ]' }}
                   </a>
                   <span class="sr-only" role="status">{{ aiCopyStatus }}</span>
                 </div>
@@ -275,8 +304,8 @@ onUnmounted(() => {
               <pre class="prom-ai-pre prom-scroller" tabindex="0"><code>{{ AI_GUIDE_MARKDOWN }}</code></pre>
             </section>
 
-            <section class="prom-quickjump-wrap" aria-label="Core API sections">
-              <div class="prom-section-label">Jump into the reference</div>
+            <section class="prom-quickjump-wrap" :aria-label="isZh ? '核心 API 入口' : 'Core API sections'">
+              <div class="prom-section-label">{{ isZh ? '快速跳转参考文档' : 'Jump into the reference' }}</div>
               <div class="prom-quickjump-grid">
                 <button
                   v-for="item in quickJumps"
@@ -315,10 +344,10 @@ onUnmounted(() => {
                 <button
                   type="button"
                   class="prom-inline-copy"
-                  :aria-label="`Copy signature for ${sec.heading}`"
+                  :aria-label="`${isZh ? '复制签名' : 'Copy signature for'} ${sec.heading}`"
                   @click="copyCodeBlock(`sig-${sec.id}`, sec.signature)"
                 >
-                  {{ snippetCopyId === `sig-${sec.id}` ? 'copied' : 'copy' }}
+                  {{ snippetCopyId === `sig-${sec.id}` ? (isZh ? '已复制' : 'copied') : isZh ? '复制' : 'copy' }}
                 </button>
               </div>
 
@@ -326,15 +355,15 @@ onUnmounted(() => {
 
               <!-- Pure-text parameter/property definitions -->
               <div v-if="sec.params && sec.params.length" class="prom-param-block">
-                <div class="prom-sub-heading">Parameters &amp; Fields</div>
+                <div class="prom-sub-heading">{{ isZh ? '参数与字段' : 'Parameters & Fields' }}</div>
                 <dl class="prom-param-list">
                   <div v-for="param in sec.params" :key="param.name" class="prom-param-row">
                     <dt class="prom-param-term">
                       <code class="prom-param-name">{{ param.name }}</code>
                       <span class="prom-param-type">{{ param.type }}</span>
-                      <span v-if="param.required" class="prom-param-req">required</span>
+                      <span v-if="param.required" class="prom-param-req">{{ isZh ? '必填' : 'required' }}</span>
                       <span v-if="param.defaultValue" class="prom-param-def">
-                        default: {{ param.defaultValue }}
+                        {{ isZh ? '默认' : 'default' }}: {{ param.defaultValue }}
                       </span>
                     </dt>
                     <dd class="prom-param-desc">{{ param.description }}</dd>
@@ -359,7 +388,7 @@ onUnmounted(() => {
               </div>
 
               <div v-if="sec.returns" class="prom-returns-block">
-                <div class="prom-sub-heading">Returns</div>
+                <div class="prom-sub-heading">{{ isZh ? '返回值' : 'Returns' }}</div>
                 <p class="prom-api-summary">{{ sec.returns }}</p>
               </div>
 
@@ -369,14 +398,14 @@ onUnmounted(() => {
 
               <div v-if="sec.code" class="prom-code-box">
                 <div class="prom-code-head">
-                  <span>example</span>
+                  <span>{{ isZh ? '示例' : 'example' }}</span>
                   <button
                     type="button"
                     class="prom-inline-copy"
-                    :aria-label="`Copy example code for ${sec.heading}`"
+                    :aria-label="`${isZh ? '复制示例代码' : 'Copy example code for'} ${sec.heading}`"
                     @click="copyCodeBlock(`code-${sec.id}`, sec.code)"
                   >
-                    {{ snippetCopyId === `code-${sec.id}` ? 'copied' : 'copy' }}
+                    {{ snippetCopyId === `code-${sec.id}` ? (isZh ? '已复制' : 'copied') : isZh ? '复制' : 'copy' }}
                   </button>
                 </div>
                 <pre class="prom-code-pre prom-scroller"><code>{{ sec.code }}</code></pre>
@@ -392,7 +421,7 @@ onUnmounted(() => {
               class="prom-pager-btn is-prev"
               @click="selectPage(prevPage.id)"
             >
-              <span class="prom-pager-label">&larr; previous</span>
+              <span class="prom-pager-label">&larr; {{ isZh ? '上一篇' : 'previous' }}</span>
               <span class="prom-pager-title">{{ prevPage.title }}</span>
             </button>
             <div v-else></div>
@@ -403,7 +432,7 @@ onUnmounted(() => {
               class="prom-pager-btn is-next"
               @click="selectPage(nextPage.id)"
             >
-              <span class="prom-pager-label">next &rarr;</span>
+              <span class="prom-pager-label">{{ isZh ? '下一篇' : 'next' }} &rarr;</span>
               <span class="prom-pager-title">{{ nextPage.title }}</span>
             </button>
           </footer>

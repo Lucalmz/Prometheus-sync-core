@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { usePrometheusTheme } from '../utils/theme'
+import { usePrometheusLocale } from '../utils/locale'
 
 type RenderMode = 'ascii' | 'dither'
 type HandPose = 'cradle' | 'reach' | 'cup'
@@ -180,6 +181,13 @@ const asciiRows = ref<AsciiSegment[][]>([])
 const viewportEl = ref<HTMLElement | null>(null)
 const ditherCanvas = ref<HTMLCanvasElement | null>(null)
 const { activeTheme } = usePrometheusTheme()
+const { isZh } = usePrometheusLocale()
+
+const poseLabels: Record<HandPose, { en: string; zh: string }> = {
+  cradle: { en: 'cradle', zh: '托火' },
+  reach: { en: 'reach', zh: '递火' },
+  cup: { en: 'cup', zh: '护火' }
+}
 
 let handRgb: [number, number, number] = [255, 181, 71]
 let flameRgb: [number, number, number] = [255, 230, 168]
@@ -955,12 +963,19 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="prom-render-card" aria-label="Interactive 3D ASCII and Bayer-dithered side-profile cupped hand cradling a flickering flame">
+  <div
+    class="prom-render-card"
+    :aria-label="
+      isZh
+        ? '可交互的 3D ASCII 与 Bayer 抖动横置托火手部画布'
+        : 'Interactive 3D ASCII and Bayer-dithered side-profile cupped hand cradling a flickering flame'
+    "
+  >
     <div class="prom-render-header">
       <span class="prom-render-uri">
         RENDER://PROMETHEUS.{{ renderMode === 'ascii' ? 'TXT' : '1BIT' }}
       </span>
-      <div class="prom-mode-toggle" role="radiogroup" aria-label="Render mode">
+      <div class="prom-mode-toggle" role="radiogroup" :aria-label="isZh ? '渲染模式' : 'Render mode'">
         <button
           type="button"
           role="radio"
@@ -988,7 +1003,11 @@ onUnmounted(() => {
       ref="viewportEl"
       class="prom-render-viewport"
       role="img"
-      :aria-label="`3D horizontal cupped hand in ${activePose} pose cradling a live flickering flame. Click to flare the flame.`"
+      :aria-label="
+        isZh
+          ? `横置侧向 3D 手掌（${poseLabels[activePose].zh}姿态）托起跳动火苗，点击可激亮火焰。`
+          : `3D horizontal cupped hand in ${activePose} pose cradling a live flickering flame. Click to flare the flame.`
+      "
       @mouseenter="hoverTarget = 1"
       @mouseleave="hoverTarget = 0"
       @click="triggerFlare"
@@ -1004,8 +1023,8 @@ onUnmounted(() => {
     </div>
 
     <div class="prom-render-footer">
-      <div class="prom-pose-bar" role="radiogroup" aria-label="Hand pose">
-        <span class="prom-footer-label">POSE:</span>
+      <div class="prom-pose-bar" role="radiogroup" :aria-label="isZh ? '手部姿态' : 'Hand pose'">
+        <span class="prom-footer-label">{{ isZh ? '姿态:' : 'POSE:' }}</span>
         <button
           v-for="pose in (['cradle', 'reach', 'cup'] as HandPose[])"
           :key="pose"
@@ -1016,18 +1035,24 @@ onUnmounted(() => {
           :aria-checked="activePose === pose"
           @click="setPose(pose)"
         >
-          {{ activePose === pose ? `[${pose}]` : pose }}
+          {{
+            activePose === pose
+              ? `[${isZh ? poseLabels[pose].zh : poseLabels[pose].en}]`
+              : isZh
+                ? poseLabels[pose].zh
+                : poseLabels[pose].en
+          }}
         </button>
       </div>
 
       <div class="prom-footer-right">
-        <span class="prom-hint">MOVE YOUR MOUSE &#8635;</span>
+        <span class="prom-hint">{{ isZh ? '移动鼠标' : 'MOVE YOUR MOUSE' }} &#8635;</span>
         <button
           type="button"
           class="prom-pause-btn"
           @click="togglePause"
         >
-          {{ motionPaused ? '[play]' : '[pause]' }}
+          {{ motionPaused ? (isZh ? '[播放]' : '[play]') : isZh ? '[暂停]' : '[pause]' }}
         </button>
       </div>
     </div>

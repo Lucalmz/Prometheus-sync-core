@@ -1,13 +1,15 @@
 <script setup lang="ts">
 import { usePrometheusTheme } from '../utils/theme'
+import { usePrometheusLocale } from '../utils/locale'
 
 const { activeTheme, themes, setTheme } = usePrometheusTheme()
+const { isZh } = usePrometheusLocale()
 </script>
 
 <template>
-  <aside class="prom-theme-bar" aria-label="Color theme switcher">
-    <span class="prom-theme-label">theme:</span>
-    <div class="prom-theme-list" role="radiogroup" aria-label="Select terminal theme">
+  <aside class="prom-theme-bar" :aria-label="isZh ? '配色主题切换' : 'Color theme switcher'">
+    <span class="prom-theme-label">{{ isZh ? '主题:' : 'theme:' }}</span>
+    <div class="prom-theme-list" role="radiogroup" :aria-label="isZh ? '选择终端主题' : 'Select terminal theme'">
       <button
         v-for="theme in themes"
         :key="theme.id"

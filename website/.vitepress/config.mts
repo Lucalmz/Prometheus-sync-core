@@ -1,18 +1,25 @@
 import { defineConfig } from 'vitepress'
 
-// Pre-paint theme bootstrap script runs synchronously inside <head> so neither the
-// landing page nor the Docs tab flashes the wrong palette before Vue hydrates.
+// Pre-paint bootstrap script runs synchronously inside <head> so neither the
+// landing page nor the Docs tab flashes the wrong palette or language before Vue hydrates.
 const themeBootstrapScript = `
 (function () {
   var valid = ['amber', 'phosphor', 'ice', 'magenta', 'mono', 'paper'];
   var theme = 'amber';
+  var locale = 'en';
   try {
     var stored = window.localStorage.getItem('prometheus-theme');
     if (stored && valid.indexOf(stored) !== -1) {
       theme = stored;
     }
+    var storedLocale = window.localStorage.getItem('prometheus-locale');
+    if (storedLocale === 'en' || storedLocale === 'zh') {
+      locale = storedLocale;
+    }
   } catch (e) {}
   document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.locale = locale;
+  document.documentElement.lang = locale === 'zh' ? 'zh-CN' : 'en-US';
 })();
 `.trim()
 

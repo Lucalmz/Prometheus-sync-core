@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 import { withBase } from 'vitepress'
 import TerminalNavbar from './TerminalNavbar.vue'
 import ScrambleText from './ScrambleText.vue'
@@ -8,22 +8,37 @@ import WorkflowTerminal from './WorkflowTerminal.vue'
 import KernelFeatureWidgets from './KernelFeatureWidgets.vue'
 import DitherScrollBanner from './DitherScrollBanner.vue'
 import { copyToClipboard, uniqueStatusMessage } from '../utils/clipboard'
+import { usePrometheusLocale } from '../utils/locale'
+
+const { isZh } = usePrometheusLocale()
 
 const INSTALL_CMD = 'npm i prometheus-sync'
-const heroCopyLabel = ref('COPY')
+const heroState = ref<'idle' | 'ok' | 'fail'>('idle')
 const heroCopyStatus = ref('')
-const bottomCopyLabel = ref('COPY')
+const bottomState = ref<'idle' | 'ok' | 'fail'>('idle')
 const bottomCopyStatus = ref('')
 let heroTimer: ReturnType<typeof setTimeout> | null = null
 let bottomTimer: ReturnType<typeof setTimeout> | null = null
 
+const heroCopyLabel = computed(() => {
+  if (heroState.value === 'ok') return isZh.value ? '已复制' : 'COPIED'
+  if (heroState.value === 'fail') return isZh.value ? '失败' : 'FAILED'
+  return isZh.value ? '复制' : 'COPY'
+})
+
+const bottomCopyLabel = computed(() => {
+  if (bottomState.value === 'ok') return isZh.value ? '已复制' : 'COPIED'
+  if (bottomState.value === 'fail') return isZh.value ? '失败' : 'FAILED'
+  return isZh.value ? '复制' : 'COPY'
+})
+
 async function copyHeroCmd(): Promise<void> {
   const ok = await copyToClipboard(INSTALL_CMD)
   if (heroTimer) clearTimeout(heroTimer)
-  heroCopyLabel.value = ok ? 'COPIED' : 'FAILED'
-  heroCopyStatus.value = uniqueStatusMessage(ok ? 'Copied' : 'Copy failed')
+  heroState.value = ok ? 'ok' : 'fail'
+  heroCopyStatus.value = uniqueStatusMessage(ok ? (isZh.value ? '已复制' : 'Copied') : isZh.value ? '复制失败' : 'Copy failed')
   heroTimer = setTimeout(() => {
-    heroCopyLabel.value = 'COPY'
+    heroState.value = 'idle'
     heroCopyStatus.value = ''
   }, 1600)
 }
@@ -31,124 +46,241 @@ async function copyHeroCmd(): Promise<void> {
 async function copyBottomCmd(): Promise<void> {
   const ok = await copyToClipboard(INSTALL_CMD)
   if (bottomTimer) clearTimeout(bottomTimer)
-  bottomCopyLabel.value = ok ? 'COPIED' : 'FAILED'
-  bottomCopyStatus.value = uniqueStatusMessage(ok ? 'Copied' : 'Copy failed')
+  bottomState.value = ok ? 'ok' : 'fail'
+  bottomCopyStatus.value = uniqueStatusMessage(ok ? (isZh.value ? '已复制' : 'Copied') : isZh.value ? '复制失败' : 'Copy failed')
   bottomTimer = setTimeout(() => {
-    bottomCopyLabel.value = 'COPY'
+    bottomState.value = 'idle'
     bottomCopyStatus.value = ''
   }, 1600)
 }
 
-const features = [
-  {
-    index: '01',
-    widget: 'signaling' as const,
-    title: 'Dual-stack signaling',
-    body: 'Public MQTT failover and LAN WebSocket fire together, signed with PBKDF2 + HMAC-SHA256 and guarded by a nonce LRU.'
-  },
-  {
-    index: '02',
-    widget: 'election' as const,
-    title: 'Deterministic election',
-    body: 'Total-order authority arbitration, retained epoch beacons and graceful HOST_LEAVING keep split-brain out of your room.'
-  },
-  {
-    index: '03',
-    widget: 'queue' as const,
-    title: 'Dual-lane backpressure',
-    body: 'Heartbeats and clock sync frames jump straight ahead of 16 KiB CRDT chunks so large bursts never drop a live peer.'
-  },
-  {
-    index: '04',
-    widget: 'sas' as const,
-    title: 'ECDH + SAS trust gate',
-    body: 'P-256 key exchange with a human-readable fingerprint queue. Unverified peers stay quarantined until you confirm.'
-  },
-  {
-    index: '05',
-    widget: 'tunnel' as const,
-    title: 'Virtual tunnel fallback',
-    body: 'When strict Wi-Fi blocks UDP without TURN, traffic drops into an AES-256-GCM tunnel and cuts back silently when P2P returns.'
-  },
-  {
-    index: '06',
-    widget: 'clock' as const,
-    title: 'Calibrated clock + HLC guard',
-    body: 'Monotonic performance.now() time anchored by Host RTT. Inbound timestamps past MAX_CLOCK_SKEW_MS get quarantined.'
-  }
-]
+const features = computed(() =>
+  isZh.value
+    ? [
+        {
+          index: '01',
+          widget: 'signaling' as const,
+          title: '双栈混合信令',
+          body: '公网 MQTT 故障切换与局域网 WebSocket 并行双发，PBKDF2 + HMAC-SHA256 签名，配合 Nonce LRU 防重放。'
+        },
+        {
+          index: '02',
+          widget: 'election' as const,
+          title: '确定性主备选举',
+          body: '全序权威仲裁、保留任期信标与优雅 HOST_LEAVING 退场，彻底把脑裂挡在房间外面。'
+        },
+        {
+          index: '03',
+          widget: 'queue' as const,
+          title: '双车道背压流控',
+          body: '心跳与时钟探测帧抢占 16 KiB CRDT 大包分片，慢网突发流量也不会把在线节点误踢下线。'
+        },
+        {
+          index: '04',
+          widget: 'sas' as const,
+          title: 'ECDH + SAS 信任门禁',
+          body: 'P-256 密钥交换配人工核验指纹队列。未确认的对端全程隔离，直到你点头放行。'
+        },
+        {
+          index: '05',
+          widget: 'tunnel' as const,
+          title: '虚拟隧道自动兜底',
+          body: '严格 Wi-Fi 拦截 UDP 且无 TURN 时，流量自动切入 AES-256-GCM 隧道，直连恢复后静默热切回。'
+        },
+        {
+          index: '06',
+          widget: 'clock' as const,
+          title: '校准时钟 + HLC 守卫',
+          body: '基于 performance.now() 单调递增并由 Host RTT 锚定。越过 MAX_CLOCK_SKEW_MS 的未来时间戳直接拦截。'
+        }
+      ]
+    : [
+        {
+          index: '01',
+          widget: 'signaling' as const,
+          title: 'Dual-stack signaling',
+          body: 'Public MQTT failover and LAN WebSocket fire together, signed with PBKDF2 + HMAC-SHA256 and guarded by a nonce LRU.'
+        },
+        {
+          index: '02',
+          widget: 'election' as const,
+          title: 'Deterministic election',
+          body: 'Total-order authority arbitration, retained epoch beacons and graceful HOST_LEAVING keep split-brain out of your room.'
+        },
+        {
+          index: '03',
+          widget: 'queue' as const,
+          title: 'Dual-lane backpressure',
+          body: 'Heartbeats and clock sync frames jump straight ahead of 16 KiB CRDT chunks so large bursts never drop a live peer.'
+        },
+        {
+          index: '04',
+          widget: 'sas' as const,
+          title: 'ECDH + SAS trust gate',
+          body: 'P-256 key exchange with a human-readable fingerprint queue. Unverified peers stay quarantined until you confirm.'
+        },
+        {
+          index: '05',
+          widget: 'tunnel' as const,
+          title: 'Virtual tunnel fallback',
+          body: 'When strict Wi-Fi blocks UDP without TURN, traffic drops into an AES-256-GCM tunnel and cuts back silently when P2P returns.'
+        },
+        {
+          index: '06',
+          widget: 'clock' as const,
+          title: 'Calibrated clock + HLC guard',
+          body: 'Monotonic performance.now() time anchored by Host RTT. Inbound timestamps past MAX_CLOCK_SKEW_MS get quarantined.'
+        }
+      ]
+)
 
-const changelog = [
-  {
-    tag: 'v0.1.1',
-    text: 'OIDC trusted publishing on npm and standalone API.md reference.',
-    time: 'now'
-  },
-  {
-    tag: 'v0.1.0',
-    text: 'Initial public release of the standalone zero-framework sync kernel.',
-    time: 'release'
-  },
-  {
-    tag: 'hlc-guard',
-    text: 'Inbound future-skew quarantine with automatic FORCE_CLOCK_RESYNC.',
-    time: 'crdt'
-  },
-  {
-    tag: 'virtual-dc',
-    text: 'AES-256-GCM encrypted tunnel fallback with zero-drop UDP cutback.',
-    time: 'webrtc'
-  },
-  {
-    tag: 'hexagonal',
-    text: '8 pluggable host ports, namespace isolation, 226 passing kernel tests.',
-    time: 'core'
-  }
-]
+const changelog = computed(() =>
+  isZh.value
+    ? [
+        {
+          tag: 'v0.1.1',
+          text: '接入 npm OIDC 可信发布并附带独立 API.md 接口文档。',
+          time: '当前'
+        },
+        {
+          tag: 'v0.1.0',
+          text: '零框架依赖同步内核 SDK 首次公开发布。',
+          time: '发布'
+        },
+        {
+          tag: 'hlc-guard',
+          text: '入站未来时钟偏移隔离并自动下发 FORCE_CLOCK_RESYNC。',
+          time: 'crdt'
+        },
+        {
+          tag: 'virtual-dc',
+          text: 'AES-256-GCM 虚拟隧道兜底，UDP 恢复时零丢包热切回。',
+          time: 'webrtc'
+        },
+        {
+          tag: 'hexagonal',
+          text: '8 组可插拔宿主端口、命名空间隔离与 226 项内核测试全绿。',
+          time: 'core'
+        }
+      ]
+    : [
+        {
+          tag: 'v0.1.1',
+          text: 'OIDC trusted publishing on npm and standalone API.md reference.',
+          time: 'now'
+        },
+        {
+          tag: 'v0.1.0',
+          text: 'Initial public release of the standalone zero-framework sync kernel.',
+          time: 'release'
+        },
+        {
+          tag: 'hlc-guard',
+          text: 'Inbound future-skew quarantine with automatic FORCE_CLOCK_RESYNC.',
+          time: 'crdt'
+        },
+        {
+          tag: 'virtual-dc',
+          text: 'AES-256-GCM encrypted tunnel fallback with zero-drop UDP cutback.',
+          time: 'webrtc'
+        },
+        {
+          tag: 'hexagonal',
+          text: '8 pluggable host ports, namespace isolation, 226 passing kernel tests.',
+          time: 'core'
+        }
+      ]
+)
 
-const modes = [
-  {
-    name: 'offline-first',
-    price: '0',
-    unit: 'backend routes',
-    recommended: false,
-    items: [
-      'public MQTT failover',
-      'IndexedDB cold hydration',
-      'pure client P2P + CRDT'
-    ],
-    cta: '[ read quickstart ]',
-    href: '/docs#quickstart'
-  },
-  {
-    name: 'host-star',
-    price: '3',
-    unit: 'optional endpoints',
-    recommended: true,
-    items: [
-      'LAN WS /ws/signal/{room}',
-      'short-lived handshake tickets',
-      'CRDT snapshot + 409 fencing',
-      'zero UI framework lock-in'
-    ],
-    cta: '[ read api docs ]',
-    href: '/docs#backend-contract'
-  },
-  {
-    name: 'custom ports',
-    price: '8',
-    unit: 'host adapters',
-    recommended: false,
-    items: [
-      'bring your own auth & JWT',
-      'custom DataChannel plugins',
-      'excluded diff table rules',
-      'full TypeScript .d.ts surface'
-    ],
-    cta: '[ inspect ports ]',
-    href: '/docs#adapters'
-  }
-]
+const modes = computed(() =>
+  isZh.value
+    ? [
+        {
+          name: 'offline-first',
+          price: '0',
+          unit: '后端路由',
+          recommended: false,
+          items: [
+            '公网 MQTT 自动故障切换',
+            'IndexedDB 离线冷启动',
+            '纯客户端 P2P + CRDT'
+          ],
+          cta: '[ 查看快速开始 ]',
+          href: '/docs#quickstart'
+        },
+        {
+          name: 'host-star',
+          price: '3',
+          unit: '可选后端接口',
+          recommended: true,
+          items: [
+            '局域网 WS /ws/signal/{room}',
+            '短期绑定公钥的握手票据',
+            'CRDT 快照 + 409 任期围栏',
+            '零前端 UI 框架锁定'
+          ],
+          cta: '[ 阅读 API 文档 ]',
+          href: '/docs#backend-contract'
+        },
+        {
+          name: 'custom ports',
+          price: '8',
+          unit: '宿主适配器',
+          recommended: false,
+          items: [
+            '接入自有鉴权与 JWT 体系',
+            '自定义 DataChannel 插件',
+            '差量同步排除表规则',
+            '完整 TypeScript .d.ts 导出'
+          ],
+          cta: '[ 查看端口定义 ]',
+          href: '/docs#adapters'
+        }
+      ]
+    : [
+        {
+          name: 'offline-first',
+          price: '0',
+          unit: 'backend routes',
+          recommended: false,
+          items: [
+            'public MQTT failover',
+            'IndexedDB cold hydration',
+            'pure client P2P + CRDT'
+          ],
+          cta: '[ read quickstart ]',
+          href: '/docs#quickstart'
+        },
+        {
+          name: 'host-star',
+          price: '3',
+          unit: 'optional endpoints',
+          recommended: true,
+          items: [
+            'LAN WS /ws/signal/{room}',
+            'short-lived handshake tickets',
+            'CRDT snapshot + 409 fencing',
+            'zero UI framework lock-in'
+          ],
+          cta: '[ read api docs ]',
+          href: '/docs#backend-contract'
+        },
+        {
+          name: 'custom ports',
+          price: '8',
+          unit: 'host adapters',
+          recommended: false,
+          items: [
+            'bring your own auth & JWT',
+            'custom DataChannel plugins',
+            'excluded diff table rules',
+            'full TypeScript .d.ts surface'
+          ],
+          cta: '[ inspect ports ]',
+          href: '/docs#adapters'
+        }
+      ]
+)
 
 const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
 |  _ \\|  _ \\ / _ \\|  \\/  | ____|_   _| | | | ____| | | |/ ___|
@@ -167,19 +299,23 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
         <div class="prom-hero-left">
           <div class="prom-status-badge">
             <span class="prom-status-sq" aria-hidden="true"></span>
-            <span>V0.1.1 — ON NPM · MIT LICENSED</span>
+            <span>{{ isZh ? 'V0.1.1 — 已发布 NPM · MIT 开源' : 'V0.1.1 — ON NPM · MIT LICENSED' }}</span>
           </div>
 
           <h1 class="prom-hero-h1">
-            <span class="prom-h1-line"><ScrambleText text="Sync P2P state" :delay="40" /></span>
-            <span class="prom-h1-line"><ScrambleText text="without a" :delay="140" /></span>
+            <span class="prom-h1-line"><ScrambleText :text="isZh ? '无需服务器' : 'Sync P2P state'" :delay="40" /></span>
+            <span class="prom-h1-line"><ScrambleText :text="isZh ? '直接同步' : 'without a'" :delay="140" /></span>
             <span class="prom-h1-line prom-h1-accent">
-              <ScrambleText text="server." :delay="240" /><span class="prom-caret" aria-hidden="true"></span>
+              <ScrambleText :text="isZh ? 'P2P 状态。' : 'server.'" :delay="240" /><span class="prom-caret" aria-hidden="true"></span>
             </span>
           </h1>
 
           <p class="prom-hero-lead">
-            Prometheus wires WebRTC, TinyBase CRDTs, host election and calibrated clocks into one TypeScript kernel. Zero framework lock-in, no central state server to babysit.
+            {{
+              isZh
+                ? 'Prometheus 把 WebRTC、TinyBase CRDT、主备选举和单调校准时钟收进一个纯 TypeScript 内核。零框架锁定，也不用养一台中心状态服务器。'
+                : 'Prometheus wires WebRTC, TinyBase CRDTs, host election and calibrated clocks into one TypeScript kernel. Zero framework lock-in, no central state server to babysit.'
+            }}
           </p>
 
           <div class="prom-hero-ctas">
@@ -187,7 +323,7 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
               <button
                 type="button"
                 class="prom-btn-solid"
-                aria-label="Copy npm install command"
+                :aria-label="isZh ? '复制 npm 安装命令' : 'Copy npm install command'"
                 @click="copyHeroCmd"
               >
                 <span class="prom-btn-cmd">$ {{ INSTALL_CMD }}</span>
@@ -203,7 +339,7 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
               rel="noopener noreferrer"
               class="prom-btn-outline"
             >
-              [ read the docs ]
+              {{ isZh ? '[ 阅读文档 ]' : '[ read the docs ]' }}
             </a>
           </div>
         </div>
@@ -221,12 +357,16 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
       <section id="workflow" class="prom-section prom-container">
         <div class="prom-split">
           <div class="prom-split-left">
-            <div class="prom-eyebrow">// 01 — workflow</div>
+            <div class="prom-eyebrow">{{ isZh ? '// 01 — 工作流' : '// 01 — workflow' }}</div>
             <h2 class="prom-h2">
-              <ScrambleText text="Three calls. That's the whole kernel." />
+              <ScrambleText :text="isZh ? '三行调用，就是全部手册。' : `Three calls. That's the whole kernel.`" />
             </h2>
             <p class="prom-body">
-              Isolate a namespace, plug in the host ports you care about and attach a room runtime. Signaling fails over quietly, clocks calibrate against the host and CRDTs converge the second a socket opens.
+              {{
+                isZh
+                  ? '隔离命名空间，插上你关心的宿主端口，挂载房间运行时。信令自动容灾切换，时钟向主机校准，通道连上的那一秒 CRDT 就开始收敛。'
+                  : 'Isolate a namespace, plug in the host ports you care about and attach a room runtime. Signaling fails over quietly, clocks calibrate against the host and CRDTs converge the second a socket opens.'
+              }}
             </p>
           </div>
 
@@ -238,9 +378,9 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
 
       <!-- SECTION 02: KERNEL -->
       <section id="kernel" class="prom-section prom-container">
-        <div class="prom-eyebrow">// 02 — kernel</div>
+        <div class="prom-eyebrow">{{ isZh ? '// 02 — 内核' : '// 02 — kernel' }}</div>
         <h2 class="prom-h2 prom-h2-wide">
-          <ScrambleText text="Everything your sync layer needs. Nothing it doesn't." />
+          <ScrambleText :text="isZh ? '同步层该有的都在，多余的一个没有。' : `Everything your sync layer needs. Nothing it doesn't.`" />
         </h2>
 
         <div class="prom-feature-grid">
@@ -260,9 +400,9 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
       <section id="changelog" class="prom-section prom-container">
         <div class="prom-split">
           <div class="prom-split-left">
-            <div class="prom-eyebrow">// 03 — changelog</div>
+            <div class="prom-eyebrow">{{ isZh ? '// 03 — 更新日志' : '// 03 — changelog' }}</div>
             <h2 class="prom-h2">
-              <ScrambleText text="Shipping, in public." />
+              <ScrambleText :text="isZh ? '公开迭代，现场打磨。' : 'Shipping, in public.'" />
             </h2>
           </div>
 
@@ -280,9 +420,9 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
 
       <!-- SECTION 04: MODES -->
       <section id="modes" class="prom-section prom-container">
-        <div class="prom-eyebrow">// 04 — topology &amp; modes</div>
+        <div class="prom-eyebrow">{{ isZh ? '// 04 — 拓扑与模式' : '// 04 — topology & modes' }}</div>
         <h2 class="prom-h2 prom-h2-modes">
-          <ScrambleText text="Zero backend until you actually want one." />
+          <ScrambleText :text="isZh ? '零后端起步，需要时再加。' : 'Zero backend until you actually want one.'" />
         </h2>
 
         <div class="prom-modes-grid">
@@ -292,7 +432,7 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
             class="prom-mode-card"
             :class="{ 'is-recommended': mode.recommended }"
           >
-            <span v-if="mode.recommended" class="prom-mode-badge">recommended</span>
+            <span v-if="mode.recommended" class="prom-mode-badge">{{ isZh ? '推荐' : 'recommended' }}</span>
             <div class="prom-mode-top">┌─ {{ mode.name }} {{ '─'.repeat(Math.max(4, 15 - mode.name.length)) }}</div>
             <div class="prom-mode-num">{{ mode.price }}</div>
             <div class="prom-mode-unit">{{ mode.unit }}</div>
@@ -322,17 +462,21 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
         <div class="prom-start-pattern dither-fill" aria-hidden="true"></div>
         <div class="prom-start-inner prom-container">
           <h2 class="prom-start-h2">
-            <ScrambleText text="Your offline sync is one import away." />
+            <ScrambleText :text="isZh ? '离线协同，一行引入即可。' : 'Your offline sync is one import away.'" />
           </h2>
           <p class="prom-start-sub">
-            MIT licensed. Zero UI framework lock-in, no central state server to run.
+            {{
+              isZh
+                ? 'MIT 开源协议。零前端框架锁定，无需自建中心状态服务。'
+                : 'MIT licensed. Zero UI framework lock-in, no central state server to run.'
+            }}
           </p>
 
           <div class="prom-copy-cta-wrap">
             <button
               type="button"
               class="prom-btn-solid"
-              aria-label="Copy npm install command"
+              :aria-label="isZh ? '复制 npm 安装命令' : 'Copy npm install command'"
               @click="copyBottomCmd"
             >
               <span class="prom-btn-cmd">$ {{ INSTALL_CMD }}</span>
@@ -349,7 +493,7 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
     <footer class="prom-footer prom-container">
       <pre class="prom-ascii-logo" aria-label="Prometheus">{{ asciiLogo }}</pre>
 
-      <nav class="prom-footer-links" aria-label="Footer navigation">
+      <nav class="prom-footer-links" :aria-label="isZh ? '页脚导航' : 'Footer navigation'">
         <a :href="withBase('/docs')" target="_blank" rel="noopener noreferrer">/docs</a>
         <a :href="withBase('/docs#adapters')" target="_blank" rel="noopener noreferrer">/adapters</a>
         <a :href="withBase('/docs#ai-guide')" target="_blank" rel="noopener noreferrer">/ai-guide</a>
@@ -357,7 +501,9 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
         <a href="https://www.npmjs.com/package/prometheus-sync" target="_blank" rel="noopener noreferrer">/npm</a>
       </nav>
 
-      <div class="prom-footer-copy">prometheus-sync v0.1.1 — MIT licensed</div>
+      <div class="prom-footer-copy">
+        {{ isZh ? 'prometheus-sync v0.1.1 — MIT 开源协议' : 'prometheus-sync v0.1.1 — MIT licensed' }}
+      </div>
     </footer>
   </div>
 </template>

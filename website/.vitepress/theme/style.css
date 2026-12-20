@@ -85,10 +85,18 @@ html[data-theme="paper"] {
 }
 
 :root {
-  --font-display: "Martian Mono", ui-monospace, monospace;
-  --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "Geist Mono", ui-monospace, monospace;
+  --font-display: "Martian Mono", "PingFang SC", "Microsoft YaHei", ui-monospace, monospace;
+  --font-sans: "Geist", "PingFang SC", "Microsoft YaHei", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", "PingFang SC", "Microsoft YaHei", ui-monospace, monospace;
   --container-max: 1320px;
+}
+
+/* CJK headings crowd poorly under Martian Mono's -0.06em Latin tracking. */
+html[data-locale="zh"] h1,
+html[data-locale="zh"] h2,
+html[data-locale="zh"] h3 {
+  letter-spacing: -0.02em;
+  line-height: 1.18;
 }
 
 *,

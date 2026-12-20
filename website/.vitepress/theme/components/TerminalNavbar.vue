@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref } from 'vue'
+import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import { copyToClipboard, uniqueStatusMessage } from '../utils/clipboard'
+import { usePrometheusLocale } from '../utils/locale'
 
 const props = withDefaults(
   defineProps<{
@@ -15,10 +16,18 @@ const emit = defineEmits<{
   (e: 'jump-ai-guide'): void
 }>()
 
+const { isZh, toggleLocale } = usePrometheusLocale()
+
 const scrolled = ref(false)
-const installLabel = ref('npm i')
+const copiedState = ref<'idle' | 'ok' | 'fail'>('idle')
 const statusText = ref('')
 let copyTimer: ReturnType<typeof setTimeout> | null = null
+
+const installLabel = computed(() => {
+  if (copiedState.value === 'ok') return isZh.value ? '已复制' : 'copied'
+  if (copiedState.value === 'fail') return isZh.value ? '失败' : 'failed'
+  return 'npm i'
+})
 
 function onScroll(): void {
   if (typeof window === 'undefined') return
@@ -28,10 +37,12 @@ function onScroll(): void {
 async function copyInstall(): Promise<void> {
   const ok = await copyToClipboard('npm i prometheus-sync')
   if (copyTimer) clearTimeout(copyTimer)
-  installLabel.value = ok ? 'copied' : 'failed'
-  statusText.value = uniqueStatusMessage(ok ? 'Copied install command' : 'Copy failed')
+  copiedState.value = ok ? 'ok' : 'fail'
+  statusText.value = uniqueStatusMessage(
+    ok ? (isZh.value ? '已复制安装命令' : 'Copied install command') : isZh.value ? '复制失败' : 'Copy failed'
+  )
   copyTimer = setTimeout(() => {
-    installLabel.value = 'npm i'
+    copiedState.value = 'idle'
     statusText.value = ''
   }, 1600)
 }
@@ -50,12 +61,16 @@ onUnmounted(() => {
 <template>
   <header class="prom-nav" :class="{ 'is-scrolled': scrolled, 'is-docs': props.mode === 'docs' }">
     <div class="prom-nav-inner">
-      <a :href="withBase('/')" class="prom-brand" aria-label="Prometheus Sync home">
+      <a
+        :href="withBase('/')"
+        class="prom-brand"
+        :aria-label="isZh ? 'Prometheus Sync 首页' : 'Prometheus Sync home'"
+      >
         <span class="prom-brand-prompt" aria-hidden="true">&gt;_</span>
         <span class="prom-brand-name">prometheus</span>
       </a>
 
-      <nav class="prom-nav-links" aria-label="Primary navigation">
+      <nav class="prom-nav-links" :aria-label="isZh ? '主导航' : 'Primary navigation'">
         <template v-if="props.mode === 'home'">
           <a
             :href="withBase('/docs')"
@@ -63,27 +78,27 @@ onUnmounted(() => {
             rel="noopener noreferrer"
             class="prom-nav-link"
           >
-            [docs]
+            {{ isZh ? '[文档]' : '[docs]' }}
           </a>
-          <a href="#workflow" class="prom-nav-link">[workflow]</a>
-          <a href="#kernel" class="prom-nav-link">[kernel]</a>
-          <a href="#modes" class="prom-nav-link">[modes]</a>
+          <a href="#workflow" class="prom-nav-link">{{ isZh ? '[工作流]' : '[workflow]' }}</a>
+          <a href="#kernel" class="prom-nav-link">{{ isZh ? '[内核]' : '[kernel]' }}</a>
+          <a href="#modes" class="prom-nav-link">{{ isZh ? '[模式]' : '[modes]' }}</a>
         </template>
         <template v-else>
-          <a :href="withBase('/')" class="prom-nav-link">[home]</a>
+          <a :href="withBase('/')" class="prom-nav-link">{{ isZh ? '[首页]' : '[home]' }}</a>
           <a
             :href="withBase('/docs')"
             class="prom-nav-link is-current"
             aria-current="page"
           >
-            [docs]
+            {{ isZh ? '[文档]' : '[docs]' }}
           </a>
           <button
             type="button"
             class="prom-nav-link prom-nav-link-btn"
             @click="emit('jump-ai-guide')"
           >
-            [ai guide]
+            {{ isZh ? '[AI 指南]' : '[ai guide]' }}
           </button>
           <a
             href="https://github.com/Lucalmz/Prometheus-sync-core"
@@ -97,23 +112,37 @@ onUnmounted(() => {
       </nav>
 
       <div class="prom-nav-actions">
+        <button
+          type="button"
+          class="prom-lang-btn"
+          :aria-label="isZh ? '切换为英文' : 'Switch language to Chinese'"
+          @click="toggleLocale"
+        >
+          <span class="prom-lang-full">
+            <span :class="{ 'is-active': !isZh }">EN</span>
+            <span class="prom-lang-sep" aria-hidden="true">/</span>
+            <span :class="{ 'is-active': isZh }">中</span>
+          </span>
+          <span class="prom-lang-compact">{{ isZh ? 'EN' : '中' }}</span>
+        </button>
+
         <template v-if="props.mode === 'home'">
-          <a href="#start" class="prom-nav-cta">get started</a>
+          <a href="#start" class="prom-nav-cta">{{ isZh ? '快速开始' : 'get started' }}</a>
         </template>
         <template v-else>
           <button
             type="button"
             class="prom-nav-menu-btn"
-            aria-label="Toggle API directory"
+            :aria-label="isZh ? '打开 API 目录' : 'Toggle API directory'"
             @click="emit('toggle-sidebar')"
           >
-            [menu]
+            {{ isZh ? '[目录]' : '[menu]' }}
           </button>
           <span class="prom-nav-copy-wrap">
             <button
               type="button"
               class="prom-nav-cta"
-              :aria-label="'Copy npm install command'"
+              :aria-label="isZh ? '复制 npm 安装命令' : 'Copy npm install command'"
               @click="copyInstall"
             >
               {{ installLabel }}
@@ -149,7 +178,7 @@ onUnmounted(() => {
 .prom-nav-inner {
   display: flex;
   align-items: center;
-  gap: 28px;
+  gap: 24px;
   height: 100%;
   max-width: var(--container-max);
   margin-inline: auto;
@@ -189,7 +218,7 @@ onUnmounted(() => {
 .prom-nav-links {
   display: flex;
   align-items: center;
-  gap: 22px;
+  gap: 20px;
   min-width: 0;
 }
 
@@ -217,8 +246,50 @@ onUnmounted(() => {
   margin-inline-start: auto;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   flex-shrink: 0;
+}
+
+.prom-lang-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.1;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: border-color 160ms ease, color 160ms ease;
+}
+
+.prom-lang-btn:hover {
+  border-color: var(--accent);
+  color: var(--fg);
+}
+
+.prom-lang-full {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.prom-lang-full .is-active {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.prom-lang-sep {
+  opacity: 0.45;
+}
+
+.prom-lang-compact {
+  display: none;
+  color: var(--accent);
+  font-weight: 500;
 }
 
 .prom-nav-copy-wrap {
@@ -235,6 +306,7 @@ onUnmounted(() => {
   color: var(--accent);
   font-family: var(--font-mono);
   font-size: 12px;
+  line-height: 1.1;
   cursor: pointer;
   white-space: nowrap;
   transition: background-color 160ms ease, color 160ms ease;
@@ -253,6 +325,7 @@ onUnmounted(() => {
   color: var(--fg);
   font-family: var(--font-mono);
   font-size: 12px;
+  line-height: 1.1;
   cursor: pointer;
   transition: border-color 160ms ease, color 160ms ease;
 }
@@ -270,21 +343,34 @@ onUnmounted(() => {
 
 @media (max-width: 720px) {
   .prom-nav-inner {
-    gap: 12px;
+    gap: 10px;
     padding-inline: 14px;
   }
 
   .prom-nav-links {
-    gap: 10px;
+    gap: 8px;
   }
 
-  /* Keep mobile header comfortably single-line without colliding with the right CTA. */
+  /* Keep mobile header cleanly single-line with zero collision next to lang toggle + CTA. */
   .prom-nav:not(.is-docs) .prom-nav-link:nth-child(n + 2) {
     display: none;
   }
 
   .prom-nav.is-docs .prom-nav-links {
     display: none;
+  }
+
+  .prom-lang-full {
+    display: none;
+  }
+
+  .prom-lang-compact {
+    display: inline;
+  }
+
+  .prom-lang-btn {
+    padding: 5px 8px;
+    font-size: 11px;
   }
 
   .prom-nav-cta {
@@ -295,6 +381,21 @@ onUnmounted(() => {
   .prom-nav-menu-btn {
     padding: 5px 8px;
     font-size: 11px;
+  }
+}
+
+@media (max-width: 400px) {
+  .prom-brand {
+    font-size: 12.5px;
+    gap: 4px;
+  }
+
+  .prom-nav:not(.is-docs) .prom-nav-link {
+    font-size: 11.5px;
+  }
+
+  .prom-nav-cta {
+    padding: 5px 8px;
   }
 }
 </style>
