@@ -1,4 +1,5 @@
 import { ref } from 'vue'
+import { buildFaviconDataUri } from './logo'
 
 export type PrometheusThemeId = 'amber' | 'phosphor' | 'ice' | 'magenta' | 'mono' | 'paper'
 
@@ -43,6 +44,15 @@ function applyThemeToDom(theme: PrometheusThemeId): void {
     }
     meta.content = bgMap[theme]
   }
+  // Keep browser tab icon synchronized with the active terminal palette across Home and Docs.
+  let iconLink = document.querySelector<HTMLLinkElement>('link[rel="icon"]')
+  if (!iconLink) {
+    iconLink = document.createElement('link')
+    iconLink.rel = 'icon'
+    document.head.appendChild(iconLink)
+  }
+  iconLink.type = 'image/svg+xml'
+  iconLink.href = buildFaviconDataUri(theme)
 }
 
 export function usePrometheusTheme() {

@@ -13,6 +13,10 @@ html[data-theme="amber"] {
   --accent: #ffb547;
   --flame: #ffe6a8;
   --line: #2a1f12;
+  /* Separate logo tokens keep mono/paper emblem layers distinct where --accent and --flame converge. */
+  --logo-ring: #ffb547;
+  --logo-flame: #ff9f2e;
+  --logo-core: #ffe6a8;
   --nav-bg: rgba(11, 8, 5, 0.86);
   --bar-bg: rgba(11, 8, 5, 0.92);
   --scanline-opacity: 1;
@@ -27,6 +31,9 @@ html[data-theme="phosphor"] {
   --accent: #7dff9a;
   --flame: #d8ffe1;
   --line: #1c241c;
+  --logo-ring: #7dff9a;
+  --logo-flame: #4de874;
+  --logo-core: #d8ffe1;
   --nav-bg: rgba(7, 9, 7, 0.86);
   --bar-bg: rgba(7, 9, 7, 0.92);
   color-scheme: dark;
@@ -40,6 +47,9 @@ html[data-theme="ice"] {
   --accent: #6cc8ff;
   --flame: #d9f2ff;
   --line: #16222f;
+  --logo-ring: #6cc8ff;
+  --logo-flame: #3ab0ff;
+  --logo-core: #d9f2ff;
   --nav-bg: rgba(5, 8, 12, 0.86);
   --bar-bg: rgba(5, 8, 12, 0.92);
   color-scheme: dark;
@@ -53,6 +63,9 @@ html[data-theme="magenta"] {
   --accent: #ff5fd2;
   --flame: #ffd4f2;
   --line: #2a1a2d;
+  --logo-ring: #ff5fd2;
+  --logo-flame: #e83db8;
+  --logo-core: #ffd4f2;
   --nav-bg: rgba(10, 6, 11, 0.86);
   --bar-bg: rgba(10, 6, 11, 0.92);
   color-scheme: dark;
@@ -66,6 +79,9 @@ html[data-theme="mono"] {
   --accent: #f5f5f5;
   --flame: #ffffff;
   --line: #242424;
+  --logo-ring: #b8b8b8;
+  --logo-flame: #ffffff;
+  --logo-core: #0a0a0a;
   --nav-bg: rgba(10, 10, 10, 0.86);
   --bar-bg: rgba(10, 10, 10, 0.92);
   color-scheme: dark;
@@ -79,6 +95,9 @@ html[data-theme="paper"] {
   --accent: #121210;
   --flame: #b8440a;
   --line: #c9c6b9;
+  --logo-ring: #121210;
+  --logo-flame: #b8440a;
+  --logo-core: #ecebe4;
   --nav-bg: rgba(236, 235, 228, 0.9);
   --bar-bg: rgba(236, 235, 228, 0.94);
   color-scheme: light;

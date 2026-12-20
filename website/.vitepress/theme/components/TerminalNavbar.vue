@@ -3,6 +3,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { withBase } from 'vitepress'
 import { copyToClipboard, uniqueStatusMessage } from '../utils/clipboard'
 import { usePrometheusLocale } from '../utils/locale'
+import PrometheusLogo from './PrometheusLogo.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -66,7 +67,7 @@ onUnmounted(() => {
         class="prom-brand"
         :aria-label="isZh ? 'Prometheus Sync 首页' : 'Prometheus Sync home'"
       >
-        <span class="prom-brand-prompt" aria-hidden="true">&gt;_</span>
+        <PrometheusLogo class="prom-brand-mark" :size="22" />
         <span class="prom-brand-name">prometheus</span>
       </a>
 
@@ -198,7 +199,7 @@ onUnmounted(() => {
 .prom-brand {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   font-family: var(--font-display);
   font-size: 14px;
   font-weight: 600;
@@ -207,8 +208,15 @@ onUnmounted(() => {
   flex-shrink: 0;
 }
 
-.prom-brand-prompt {
-  color: var(--accent);
+.prom-brand-mark {
+  width: 22px;
+  height: 22px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .prom-brand:hover .prom-brand-mark :deep(.prom-logo-core) {
+    transform: scale(1.08);
+  }
 }
 
 .prom-brand-name {
@@ -387,7 +395,12 @@ onUnmounted(() => {
 @media (max-width: 400px) {
   .prom-brand {
     font-size: 12.5px;
-    gap: 4px;
+    gap: 5px;
+  }
+
+  .prom-brand-mark {
+    width: 18px;
+    height: 18px;
   }
 
   .prom-nav:not(.is-docs) .prom-nav-link {
