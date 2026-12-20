@@ -25,6 +25,8 @@ export function createClientHeartbeatManager(deps: ClientHeartbeatDeps) {
   let dataChannelHeartbeatTimer: ReturnType<typeof setInterval> | null = null
   let consecutiveFailedPings = 0
   let lastPongReceivedAt = 0
+  let lastPingTs = 0
+  let pingInFlight = false
   let lastObservedBufferedAmount = -1
   let lastObservedQueueLength = -1
   let consecutiveStalledDrainTicks = 0
@@ -34,6 +36,19 @@ export function createClientHeartbeatManager(deps: ClientHeartbeatDeps) {
       resolve(false)
     }
     pendingPings.clear()
+  }
+
+  function shouldRestoreConnectedStatus(): boolean {
+    const status = ctx.getStatus()
+    // 原因：信令短暂报错 (join.onError) 或发送背压可能曾将状态误标为 'offline' 或 'unstable'；
+    // 只要底层 P2P / 虚拟 DataChannel 依然 open 且收到了有效 PONG 证明信道活性，就应一并自愈恢复为 'connected'。
+    if (status !== 'degraded' && status !== 'unstable' && status !== 'offline') {
+      return false
+    }
+    const dc = ctx.getClientDc()
+    const pc = ctx.getClientPc()
+    const isVirtualOpen = Boolean((dc as any)?.isVirtual && dc?.readyState === 'open')
+    return Boolean(dc && dc.readyState === 'open' && (isVirtualOpen || pc?.connectionState === 'connected'))
   }
 
   function handlePong(timestamp: number) {
@@ -47,7 +62,7 @@ export function createClientHeartbeatManager(deps: ClientHeartbeatDeps) {
       const resolve = pendingPings.get(timestamp)
       pendingPings.delete(timestamp)
       const rtt = Math.max(1, lastPongReceivedAt - timestamp)
-      if (ctx.getStatus() === 'degraded') {
+      if (shouldRestoreConnectedStatus()) {
         log.info('DataChannel heartbeat restored, updating status to connected.')
         ctx.setStatus('connected')
       }
@@ -84,8 +99,8 @@ export function createClientHeartbeatManager(deps: ClientHeartbeatDeps) {
     }
 
     // Late PONG (arriving after pingHost timed out while queued behind bulk chunks) still proves channel liveness.
-    if (ctx.getStatus() === 'degraded') {
-      log.info('DataChannel late PONG received while degraded, restoring status to connected.')
+    if (shouldRestoreConnectedStatus()) {
+      log.info('DataChannel late PONG received while non-connected, restoring status to connected.')
       ctx.setStatus('connected')
       const pc = ctx.getClientPc()
       if (pc) void ctx.peerMgr.updateTransportInfo(pc)
@@ -99,7 +114,9 @@ export function createClientHeartbeatManager(deps: ClientHeartbeatDeps) {
     if (!dc || dc.readyState !== 'open' || (!isVirtualOpen && (!pc || pc.connectionState !== 'connected'))) {
       return false
     }
-    const ts = Date.now()
+    // Guarantee unique keys even if two pings fire within the same millisecond.
+    const ts = Math.max(Date.now(), lastPingTs + 1)
+    lastPingTs = ts
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         pendingPings.delete(ts)
@@ -142,6 +159,7 @@ export function createClientHeartbeatManager(deps: ClientHeartbeatDeps) {
         stopDataChannelHeartbeat()
         return
       }
+      if (pingInFlight) return
       const dc = ctx.getClientDc()
       const pc = ctx.getClientPc()
       const isVirtualOpen = Boolean((dc as any)?.isVirtual && dc?.readyState === 'open')
@@ -158,7 +176,13 @@ export function createClientHeartbeatManager(deps: ClientHeartbeatDeps) {
       const pingStartedAt = Date.now()
       const preBuf = typeof dc.bufferedAmount === 'number' ? dc.bufferedAmount : 0
       const preQueue = ctx.getClientSender?.()?.getQueueLength?.() ?? 0
-      const isAlive = await pingHost(effectiveTimeoutMs)
+      pingInFlight = true
+      let isAlive = false
+      try {
+        isAlive = await pingHost(effectiveTimeoutMs)
+      } finally {
+        pingInFlight = false
+      }
       if (epoch !== getAttemptEpoch()) return
       if (!isAlive) {
         if (lastPongReceivedAt >= pingStartedAt) {
@@ -166,7 +190,7 @@ export function createClientHeartbeatManager(deps: ClientHeartbeatDeps) {
           consecutiveStalledDrainTicks = 0
           lastObservedBufferedAmount = -1
           lastObservedQueueLength = -1
-          if (ctx.getStatus() === 'degraded') {
+          if (shouldRestoreConnectedStatus()) {
             log.info('DataChannel heartbeat activity observed via recent PONG, restoring status to connected.')
             ctx.setStatus('connected')
             const pc2 = ctx.getClientPc()
@@ -226,7 +250,7 @@ export function createClientHeartbeatManager(deps: ClientHeartbeatDeps) {
           }
         }
       } else {
-        if (ctx.getStatus() === 'degraded') {
+        if (shouldRestoreConnectedStatus()) {
           log.info('DataChannel heartbeat restored, updating status to connected.')
           ctx.setStatus('connected')
           const pc2 = ctx.getClientPc()
@@ -245,6 +269,8 @@ export function createClientHeartbeatManager(deps: ClientHeartbeatDeps) {
       clearInterval(dataChannelHeartbeatTimer)
       dataChannelHeartbeatTimer = null
     }
+    pingInFlight = false
+    abortPendingPings()
     consecutiveFailedPings = 0
     lastPongReceivedAt = 0
     lastObservedBufferedAmount = -1

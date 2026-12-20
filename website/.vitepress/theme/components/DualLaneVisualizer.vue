@@ -309,8 +309,8 @@ onBeforeUnmount(() => {
   font-size: 0.85em;
   padding: 2px 6px;
   border-radius: 6px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--pm-cyan-bright);
+  background: var(--pm-gold-soft);
+  color: var(--pm-gold);
 }
 
 .pm-dl-actions {
@@ -320,18 +320,18 @@ onBeforeUnmount(() => {
 }
 
 .pm-lane-panel {
-  border: 1px solid rgba(255, 255, 255, 0.09);
-  border-radius: 14px;
+  border: 1px solid var(--pm-border);
+  border-radius: 16px;
   padding: 16px;
-  background: rgba(6, 7, 11, 0.88);
+  background: var(--pm-surface-inset);
   display: flex;
   flex-direction: column;
   gap: 14px;
 }
 
 .pm-lane-good {
-  border-color: rgba(251, 191, 36, 0.42);
-  box-shadow: inset 0 1px 0 rgba(251, 191, 36, 0.14), 0 0 32px rgba(245, 158, 11, 0.06);
+  border-color: rgba(28, 78, 255, 0.42);
+  box-shadow: 0 8px 28px rgba(28, 78, 255, 0.08);
 }
 
 .pm-lane-head {
@@ -381,8 +381,8 @@ onBeforeUnmount(() => {
   gap: 6px;
   padding: 10px 12px;
   border-radius: 10px;
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: var(--pm-surface-elevated);
+  border: 1px solid var(--pm-border);
 }
 
 .pm-gauge-meta {
@@ -413,7 +413,7 @@ onBeforeUnmount(() => {
   position: relative;
   height: 8px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.06);
+  background: var(--pm-border);
   overflow: hidden;
 }
 
@@ -434,7 +434,7 @@ onBeforeUnmount(() => {
 }
 
 .pm-gauge-fill-ok {
-  background: linear-gradient(90deg, #38bdf8, #34d399);
+  background: linear-gradient(90deg, #1c4eff, #ac24ff);
 }
 
 .pm-watermark-line {
@@ -442,11 +442,13 @@ onBeforeUnmount(() => {
   top: 0;
   bottom: 0;
   width: 1px;
-  background: rgba(255, 255, 255, 0.45);
+  background: var(--pm-text-muted);
+  opacity: 0.45;
 }
 
 .pm-watermark-high {
-  background: rgba(251, 191, 36, 0.8);
+  background: var(--pm-gold);
+  opacity: 0.85;
 }
 
 .pm-queue-list {
@@ -466,22 +468,22 @@ onBeforeUnmount(() => {
   gap: 10px;
   padding: 9px 12px;
   border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(14, 17, 26, 0.88);
+  border: 1px solid var(--pm-border);
+  background: var(--pm-surface-elevated);
   font-size: 0.82rem;
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
 .pm-queue-item[data-lane='high'] {
-  border-color: rgba(251, 191, 36, 0.5);
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.16), rgba(56, 189, 248, 0.08));
-  box-shadow: 0 4px 16px rgba(245, 158, 11, 0.12);
+  border-color: rgba(28, 78, 255, 0.45);
+  background: var(--pm-gold-soft);
+  box-shadow: 0 4px 14px rgba(28, 78, 255, 0.12);
 }
 
 .pm-queue-item[data-delayed='true'] {
-  border-color: rgba(251, 113, 133, 0.55);
+  border-color: rgba(220, 38, 38, 0.45);
   background: var(--pm-danger-bg);
-  box-shadow: 0 4px 16px rgba(251, 113, 133, 0.14);
+  box-shadow: 0 4px 14px rgba(220, 38, 38, 0.12);
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -514,7 +516,7 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 6px;
   padding-top: 12px;
-  border-top: 1px dashed rgba(255, 255, 255, 0.1);
+  border-top: 1px dashed var(--pm-border);
   font-size: 0.85rem;
   color: var(--pm-text-muted);
 }

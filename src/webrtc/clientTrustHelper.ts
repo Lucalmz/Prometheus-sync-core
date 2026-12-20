@@ -2,6 +2,7 @@ import { computeSecurityFingerprint } from '../utils/crypto'
 import { getSyncNamespaceConfig } from '../sync/namespaceConfig'
 import { getSyncHostAdapters } from '../sync/adapters'
 import { createLogger } from '../utils/logger'
+import type { SasState } from './types'
 import type { ClientSessionContext } from './clientSession'
 
 const log = createLogger('WebRTC:ClientTrust')
@@ -15,16 +16,16 @@ export async function evaluateAndApplyClientTrust(
   hostDeviceId?: string,
   hostUsername?: string,
   hostUserId?: string
-): Promise<void> {
+): Promise<SasState> {
   const sas = ctx.sas
   const previousHostPubHex = sas.clientHostEcdhPubHex
   if (sas.clientSasState === 'PENDING_VERIFICATION' && previousHostPubHex === hostPubKey) {
-    return
+    return 'PENDING_VERIFICATION'
   }
 
   const localEcdhPubHex = ctx.getLocalEcdhPubHex()
   const currentInviteCode = ctx.getCurrentInviteCode()
-  if (!localEcdhPubHex || !currentInviteCode) return
+  if (!localEcdhPubHex || !currentInviteCode) return sas.clientSasState
 
   // 确定性 Host 设备 ID：若信令未显式提供，依据公钥指纹前缀唯一绑定，支持主备多机并存
   const effectiveHostDeviceId = hostDeviceId || `host_dev_${hostPubKey.slice(0, 16)}`
@@ -95,9 +96,14 @@ export async function evaluateAndApplyClientTrust(
       ctx.handleChannelMessage(item.ev, item.senderId)
     }
     ctx.callbacks.onSasVerified?.('host')
-  } else if (trustEval.status === 'KEY_ROTATION_ALERT') {
-    // 当已建立信任的设备公钥发生变动时，挂起通信并弹出安全核验，由用户核对安全码后决定同意还是拒绝
-    log.warn(`Security Notice [${trustEval.level}]: ${trustEval.message}. Gating client verification.`)
+    return 'VERIFIED'
+  } else if (
+    trustEval.status === 'KEY_ROTATION_ALERT' ||
+    trustEval.status === 'MULTI_USER_DEVICE_SWITCH'
+  ) {
+    // 当已建立信任的设备公钥发生变动或同设备切换账号时，挂起通信并弹出安全核验，由用户核对安全码后决定同意还是拒绝
+    const alertLevel = 'level' in trustEval ? trustEval.level : 'WARNING'
+    log.warn(`Security Notice [${alertLevel}]: ${trustEval.message}. Gating client verification.`)
     sas.clientSasState = 'PENDING_VERIFICATION'
     if (sas.sasTimeoutTimers.has('host')) {
       clearTimeout(sas.sasTimeoutTimers.get('host'))
@@ -112,5 +118,7 @@ export async function evaluateAndApplyClientTrust(
       },
       sas.clientSecurityFingerprint
     )
+    return 'PENDING_VERIFICATION'
   }
+  return sas.clientSasState
 }

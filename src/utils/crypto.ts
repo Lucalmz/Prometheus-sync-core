@@ -20,10 +20,12 @@ export class NonceLruCache {
   }
 
   /**
-   * Verifies if nonce is fresh. Returns true if valid, false if replayed/expired.
+   * 校验 Nonce 是否在时间窗内且未重放，并在通过后写入缓存。
+   * 原因：允许调用方传入经安全信令偏移补偿后的 referenceNowMs（默认 Date.now()），
+   * 避免离线平板/手机系统时钟误差超过 ±15 分钟时，底层信令防重放窗口将其所有合法数据包拦截在 DataChannel 时钟校准之前。
    */
-  public verifyAndAdd(nonce: string, timestamp: number): boolean {
-    const now = Date.now()
+  public verifyAndAdd(nonce: string, timestamp: number, referenceNowMs: number = Date.now()): boolean {
+    const now = referenceNowMs
     // 1. Time window validation
     if (Math.abs(now - timestamp) > this.ttlMs) {
       return false
@@ -34,18 +36,27 @@ export class NonceLruCache {
       return false
     }
 
-    // 3. Purge expired entries if cache is large
-    if (this.cache.size >= this.maxCapacity) {
-      this.evictExpired(now)
-      // If still exceeding, evict oldest FIFO
-      if (this.cache.size >= this.maxCapacity) {
-        const oldestKey = this.cache.keys().next().value
-        if (oldestKey) this.cache.delete(oldestKey)
-      }
-    }
+    // 3. Purge expired entries if cache is large (use local wall clock so remote signaling offset cannot evict live nonces)
+    const localNow = Date.now()
+    this.evictIfNeeded(localNow)
 
-    this.cache.set(nonce, timestamp)
+    this.cache.set(nonce, localNow)
     return true
+  }
+
+  public has(nonce: string): boolean {
+    return this.cache.has(nonce)
+  }
+
+  /**
+   * 仅针对已通过房间 HMAC 验签的无状态发现包（client_hello / host_discovery）记录 Nonce 以防止重复投递，
+   * 绕过初始本地系统时钟 ±15 分钟窗，让主从端得以完成首次单播时空对齐。
+   */
+  public addUnchecked(nonce: string, _timestamp: number, _referenceNowMs: number = Date.now()): void {
+    if (this.cache.has(nonce)) return
+    const localNow = Date.now()
+    this.evictIfNeeded(localNow)
+    this.cache.set(nonce, localNow)
   }
 
   public size(): number {
@@ -54,6 +65,17 @@ export class NonceLruCache {
 
   public clear(): void {
     this.cache.clear()
+  }
+
+  private evictIfNeeded(now: number): void {
+    if (this.cache.size >= this.maxCapacity) {
+      this.evictExpired(now)
+      // If still exceeding, evict oldest FIFO
+      if (this.cache.size >= this.maxCapacity) {
+        const oldestKey = this.cache.keys().next().value
+        if (oldestKey) this.cache.delete(oldestKey)
+      }
+    }
   }
 
   private evictExpired(now: number): void {
@@ -65,7 +87,10 @@ export class NonceLruCache {
   }
 }
 
-// Global Nonce cache
+/**
+ * @deprecated 历史遗留导出，当前未被内核消费（SignalingChannel 内部各自维护独立的 15 分钟 NonceLruCache 实例）；
+ * 为保持 `./utils` 公共 API 向后兼容而保留。
+ */
 export const globalNonceCache = new NonceLruCache(5000, 30000)
 
 /**
@@ -222,6 +247,7 @@ export function pureJsHmacSha256Bytes(keyBytes: Uint8Array, messageBytes: Uint8A
 /**
  * Midstate-accelerated pure-JS PBKDF2-HMAC-SHA256 (100% bit-identical to WebCrypto PBKDF2)
  */
+const MAX_PBKDF2_CACHE_SIZE = 128
 const pbkdf2Cache = new Map<string, Uint8Array>()
 
 export function pureJsPbkdf2Sha256(passwordBytes: Uint8Array, saltBytes: Uint8Array, iterations: number): Uint8Array {
@@ -386,6 +412,11 @@ export async function deriveHmacKey(
     let derived = pbkdf2Cache.get(cacheKey)
     if (!derived) {
       derived = pureJsPbkdf2Sha256(keyMaterial, salt, iterations)
+      // Cap cache size with FIFO eviction so rotating room codes cannot grow memory unboundedly.
+      if (pbkdf2Cache.size >= MAX_PBKDF2_CACHE_SIZE) {
+        const oldestKey = pbkdf2Cache.keys().next().value
+        if (oldestKey !== undefined) pbkdf2Cache.delete(oldestKey)
+      }
       pbkdf2Cache.set(cacheKey, derived)
     }
     return { __pureJsKeyBytes: derived } as unknown as CryptoKey
@@ -393,6 +424,42 @@ export async function deriveHmacKey(
     console.warn('[Crypto] Pure-JS PBKDF2 derivation failed:', err)
     return null
   }
+}
+
+/**
+ * Derive an HMAC-SHA256 room topic hash (Wire Protocol v2) from the PBKDF2-derived signaling key.
+ * Why: reusing the 100,000-iteration PBKDF2 HMAC key raises offline brute-force cost on short room
+ * codes observed on public MQTT brokers by ~100,000x with zero extra startup latency, while keeping
+ * output bit-identical between HTTPS WebCrypto and HTTP LAN pure-JS nodes.
+ */
+export async function deriveSignalingTopicHash(
+  hmacKey: CryptoKey | null,
+  room: string,
+  topicHashSuffix: string
+): Promise<string> {
+  const domainInput = `topic-v2:${topicHashSuffix}`
+  const enc = new TextEncoder()
+  const inputBytes = enc.encode(domainInput)
+
+  if (hmacKey) {
+    if (isPureJsHmacKey(hmacKey)) {
+      const macBytes = pureJsHmacSha256Bytes(hmacKey.__pureJsKeyBytes, inputBytes)
+      return Array.from(macBytes)
+        .map((b) => b.toString(16).padStart(2, '0'))
+        .join('')
+    }
+    if (hasSubtleCrypto()) {
+      try {
+        const sigBuffer = await crypto.subtle.sign('HMAC', hmacKey, inputBytes)
+        return Array.from(new Uint8Array(sigBuffer))
+          .map((b) => b.toString(16).padStart(2, '0'))
+          .join('')
+      } catch (err) {
+        console.warn('[Crypto] WebCrypto topic HMAC failed, falling back to SHA-256:', err)
+      }
+    }
+  }
+  return sha256Hex(`topic-v2:${room}${topicHashSuffix}`)
 }
 
 /**
@@ -438,7 +505,8 @@ export async function verifySignalingPayload(
   expectedSignature: string
 ): Promise<boolean> {
   if (!expectedSignature) return false
-  if (!hmacKey) return true
+  // Fail closed when the HMAC key is missing so callers can never accept unverified packets by mistake.
+  if (!hmacKey) return false
 
   const sortedKeys = Object.keys(data).filter((k) => k !== 'signature').sort()
   const canonicalObj: Record<string, any> = {}
@@ -461,7 +529,8 @@ export async function verifySignalingPayload(
     return diff === 0
   }
 
-  if (!hasSubtleCrypto()) return true // Gracefully pass in non-secure context
+  // Fail closed when neither pure-JS key bytes nor WebCrypto subtle verification are available.
+  if (!hasSubtleCrypto()) return false
 
   const expectedBytes = new Uint8Array(
     expectedSignature.match(/.{1,2}/g)?.map((byte) => parseInt(byte, 16)) || []
@@ -553,9 +622,11 @@ export async function encryptSignalingData(
 ): Promise<{ iv: string; ciphertext: string }> {
   const enc = new TextEncoder()
   const iv = new Uint8Array(12)
-  if (typeof crypto !== 'undefined' && crypto.getRandomValues) {
-    crypto.getRandomValues(iv)
+  // AES-GCM catastrophically loses confidentiality and authenticity on IV reuse; never fall back to an all-zero IV.
+  if (typeof crypto === 'undefined' || !crypto.getRandomValues) {
+    throw new Error('AES-GCM requires a CSPRNG for IV generation')
   }
+  crypto.getRandomValues(iv)
   const encryptedBuffer = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
     aesKey,

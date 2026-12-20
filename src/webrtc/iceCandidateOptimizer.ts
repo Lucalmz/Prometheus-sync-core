@@ -799,11 +799,17 @@ export function classifyCandidatePair(
   const cleanLocal = cleanIpAddress(localIp)
   const cleanRemote = cleanIpAddress(remoteIp)
 
+  const isDirectLanCandType = (t: string) => t === 'host' || t === 'prflx'
+  // 原因：局域网内手机与主机直连时，受 mDNS 或 Trickle 时序影响，一方常以 prflx + 真实内网 IPv4（如 192.168.1.9）
+  // 匹配另一方的 host 内网 IPv4（如 192.168.1.6）；只要双方均为非 TUN 的私有 IPv4 且类型为 host/prflx，
+  // 本质即为零 NAT 局域网直连，应归类为 lan_p2p 以避免触发多余的 60 秒静默升级探测。
   const isLocalLan =
     isPrivateIpv4Address(cleanLocal) &&
     isPrivateIpv4Address(cleanRemote) &&
-    localCandType === 'host' &&
-    remoteCandType === 'host'
+    !isTunVirtualAddress(cleanLocal) &&
+    !isTunVirtualAddress(cleanRemote) &&
+    isDirectLanCandType(localCandType) &&
+    isDirectLanCandType(remoteCandType)
   if (isLocalLan) {
     return 'lan_p2p'
   }

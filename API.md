@@ -1,6 +1,6 @@
 # `prometheus-sync` 接口与架构文档 (`API.md`)
 
-> **版本基线**：`prometheus-sync@0.1.1`  
+> **版本基线**：`prometheus-sync@0.2.0`  
 > **仓库地址**：`https://github.com/Lucalmz/Prometheus-sync-core`
 
 ---
@@ -221,10 +221,10 @@ export interface SyncHostAdapters {
 - **时钟与诊断**：`getCalibratedClock?.()`、`requestClockSync?.(forceReanchor?)`、`sendForceClockResync?.(targetId, reason?)`、`pingPeer?.(timeoutMs?)`、`getStatus()`、`getTransportInfo()`、`getScoutTransportInfo?.(userId)`、`getDataChannel()`、`isHostMode()`、`updateCallbacks?.(callbacks)`
 
 ### 3.2 信令、主备选举与网络辅助 API
-- **`SignalingChannel` / `BUILTIN_BROKERS` / `resolveBrokerUrl`**：双栈（MQTT + 局域网 WS）签名信令传输通道实现。
-- **`compareHostAuthority(a, b)` & `createHostElectionController(deps)`**：确定性主备仲裁算法与选举状态机。
-- **`discoverRoomWitness(params)`**：结合信标与实时探测发现房间权威 Host 与最新 Epoch。
-- **`epochStore` 工具集**：`getEpochWitnessRecord`、`getHighestSeenEpoch`、`saveEpochWitnessRecord`、`extractRoomExtraMetadata`、`isPlaceholderEventId`、`isPlaceholderHostUserId`。
+- **`SignalingChannel` / `BUILTIN_BROKERS` / `resolveBrokerUrl`**：双栈（MQTT + 局域网 WS）签名信令传输通道实现（v0.2.0 起默认采用 PBKDF2-HMAC 衍生的 Wire Protocol v2 主题哈希 `deriveSignalingTopicHash`，并严格执行 fail-closed HMAC 验签与强制 `nonce`/`timestamp` 校验）。
+- **`compareHostAuthority(a, b)` & `createHostElectionController(deps)`**：确定性 UTF-16 码点序主备仲裁算法与选举状态机（含探测期与运行期纪元围栏及见证节点去重）。
+- **`discoverRoomWitness(params)`**：结合信标与实时探测发现房间权威 Host 与最新 Epoch（按 `deviceId || sender` 对 `witnessMaxHlcPts` 去重）。
+- **`epochStore` 工具集**：`MAX_VALID_HOST_EPOCH`（`1_000_000_000`）、`getEpochWitnessRecord`、`getHighestSeenEpoch`、`saveEpochWitnessRecord`、`extractRoomExtraMetadata`、`isPlaceholderEventId`、`isPlaceholderHostUserId`（拒绝低纪元覆写元数据与异常纪元，并限制 `extra` 键值规模）。
 - **`connectivity` 网络工具**：
   - `setCustomTurnConfig(config)` / `getCustomTurnConfig()` / `getEffectiveTurnServers()`
   - `buildIceConfiguration(...)`、`shouldAllowTurnForAttempt(attempt)`、`shouldForceRelayForAttempt(attempt)`
@@ -251,7 +251,7 @@ export interface SyncHostAdapters {
 ### 4.3 WebRTC CRDT 同步器与分片/HLC 护栏
 - `createWebRtcCrdtSynchronizerHub(opts: WebRtcCrdtHubOptions): WebRtcCrdtSynchronizerHub`：为星型拓扑中每个已连接 Peer 创建独立的 TinyBase `CustomSynchronizer`，自动完成 `Client1 -> Host -> Client2` 增量扇出、防回环、入站清洗回调（`sanitizeIncomingMessage`）与 HLC 检查。
 - `createStandaloneCrdtStore(...)`：创建使用自定义时间源的独立 TinyBase `MergeableStore`。
-- `crdtChunker.ts`：`CRDT_MAX_FRAME_BYTES`（`16 KiB`）、`CRDT_CHUNK_DATA_CHARS`（`12 KiB`）、`measureUtf8Bytes`、`encodeCrdtSyncFrames`、`createCrdtChunkReassembler(ttlMs = 30_000)`。
+- `crdtChunker.ts`：`CRDT_MAX_FRAME_BYTES`（`16 KiB`）、`CRDT_CHUNK_DATA_CHARS`（`12 KiB`）、`MAX_CRDT_CHUNKS_PER_MSG`（`512`）、`MAX_CRDT_PENDING_MESSAGES`（`64`）、`MAX_CRDT_TOTAL_BYTES`（`16 MiB`）、`MAX_CRDT_CHUNK_DATA_CHARS`（`256 KiB`）、`measureUtf8Bytes`、`encodeCrdtSyncFrames`、`createCrdtChunkReassembler(ttlMs = 30_000)`（支持 `peerScope` 隔离、整数边界校验与重组后 `eventId` 复验）。
 - `hlcGuard.ts`：`scanStampNode`、`scanMergeableContent`、`scanSyncMessageBody`、`extractMaxHlcPtFromSnapshot`（扫描 TinyBase Stamp 中的物理时间，识别超过允许偏差的未来 HLC）。
 
 ---
@@ -277,9 +277,9 @@ export interface SyncHostAdapters {
 ### 6.2 `crypto.ts`、`logger.ts`、`json.ts`
 - **防重放与随机数**：`NonceLruCache`、`globalNonceCache`、`generateNonce`
 - **对称/签名/哈希（支持无 `SubtleCrypto` HTTP 环境自动回退纯 JS 实现）**：
-  - `sha256Hex`、`deriveHmacKey`、`signSignalingPayload`、`verifySignalingPayload`
+  - `sha256Hex`、`deriveHmacKey`、`deriveSignalingTopicHash`（Wire Protocol v2 PBKDF2-HMAC 主题哈希）、`signSignalingPayload`、`verifySignalingPayload`（fail-closed）
   - `pureJsSha256Bytes`、`pureJsSha256`、`pureJsHmacSha256Bytes`、`pureJsPbkdf2Sha256`
-- **ECDH & AES-GCM & SAS**：`generateEcdhKeyPair`、`exportEcdhPublicKey`、`importEcdhPublicKey`、`deriveSharedAesKey`、`encryptSignalingData`、`decryptSignalingData`、`computeSecurityFingerprint`
+- **ECDH & AES-GCM & SAS**：`generateEcdhKeyPair`、`exportEcdhPublicKey`、`importEcdhPublicKey`、`deriveSharedAesKey`、`encryptSignalingData`（强制 CSPRNG 随机 IV，禁止全零回退）、`decryptSignalingData`、`computeSecurityFingerprint`（远端 `sas_verified` 不得自批准本地 `PENDING_VERIFICATION`，`sas_challenge` 禁止覆写本地指纹）
 - **ECDSA**：`generateEcdsaKeyPair`、`exportEcdsaPublicKey`、`importEcdsaPublicKey`、`signDataEcdsa`、`verifyDataEcdsa`
 - **诊断日志 (`logger.ts`)**：`createLogger(tag)`、`setDiagnosticsEnabled(enabled)`、`setDiagnosticsAppName(name)`、`diagnosticLogs`、`clearDiagnosticLogs()`、`exportDiagnosticReport(extraContext?)`
 - **安全解析 (`json.ts`)**：`safeJsonParse<T>(raw, guard?)`

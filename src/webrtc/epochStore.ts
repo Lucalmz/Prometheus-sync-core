@@ -8,6 +8,10 @@
 import { DEFAULT_SYNC_NAMESPACE_CONFIG, getSyncNamespaceConfig } from '../sync/namespaceConfig'
 
 export const EPOCH_STORAGE_PREFIX = DEFAULT_SYNC_NAMESPACE_CONFIG.storageKeys.epochPrefix
+// Upper bound rejects malformed/poisoned epochs (e.g. Number.MAX_SAFE_INTEGER) that would permanently lock out room recovery.
+export const MAX_VALID_HOST_EPOCH = 1_000_000_000
+const MAX_EXTRA_KEYS = 20
+const MAX_EXTRA_STRING_LEN = 256
 
 export function getEpochStoragePrefix(): string {
   return getSyncNamespaceConfig().storageKeys.epochPrefix
@@ -82,21 +86,32 @@ function isAllowedExtraKey(key: string): boolean {
   return !KNOWN_WITNESS_CORE_KEYS.has(key) && !CORE_ROOM_KEYS.has(key)
 }
 
+function sanitizeExtraValue(value: unknown): string | number | boolean | undefined {
+  if (typeof value === 'string') return value.slice(0, MAX_EXTRA_STRING_LEN)
+  if (typeof value === 'number' && Number.isFinite(value)) return value
+  if (typeof value === 'boolean') return value
+  return undefined
+}
+
 export function extractRoomExtraMetadata(raw: unknown): Record<string, unknown> | undefined {
   if (!raw || typeof raw !== 'object') return undefined
   const obj = raw as Record<string, unknown>
   const merged: Record<string, unknown> = {}
+  const assignCapped = (k: string, v: unknown) => {
+    if (!isAllowedExtraKey(k) || v === undefined) return
+    if (!(k in merged) && Object.keys(merged).length >= MAX_EXTRA_KEYS) return
+    const safeVal = sanitizeExtraValue(v)
+    if (safeVal !== undefined) {
+      merged[k] = safeVal
+    }
+  }
   if (obj.extra && typeof obj.extra === 'object' && !Array.isArray(obj.extra)) {
     for (const [k, v] of Object.entries(obj.extra as Record<string, unknown>)) {
-      if (isAllowedExtraKey(k) && v !== undefined) {
-        merged[k] = v
-      }
+      assignCapped(k, v)
     }
   }
   for (const [k, v] of Object.entries(obj)) {
-    if (isAllowedExtraKey(k) && v !== undefined) {
-      merged[k] = v
-    }
+    assignCapped(k, v)
   }
   return Object.keys(merged).length > 0 ? merged : undefined
 }
@@ -134,8 +149,11 @@ export function getEpochWitnessRecord(inviteCode: string): EventEpochWitnessReco
       hostUserId: typeof parsed.hostUserId === 'string' ? parsed.hostUserId : '',
       ...(extra ? { extra } : {}),
       highestSeenEpoch:
-        typeof parsed.highestSeenEpoch === 'number' && Number.isFinite(parsed.highestSeenEpoch)
-          ? Math.max(0, Math.floor(parsed.highestSeenEpoch))
+        typeof parsed.highestSeenEpoch === 'number' &&
+        Number.isSafeInteger(parsed.highestSeenEpoch) &&
+        parsed.highestSeenEpoch >= 0 &&
+        parsed.highestSeenEpoch <= MAX_VALID_HOST_EPOCH
+          ? parsed.highestSeenEpoch
           : 0,
       activeHostSessionId: typeof parsed.activeHostSessionId === 'string' ? parsed.activeHostSessionId : undefined,
       activeHostDeviceId: typeof parsed.activeHostDeviceId === 'string' ? parsed.activeHostDeviceId : undefined,
@@ -156,11 +174,20 @@ export function saveEpochWitnessRecord(
   const normalizedCode = (incoming.inviteCode || '').trim().toUpperCase()
   const prev = getEpochWitnessRecord(normalizedCode)
 
-  const incomingEpoch =
-    typeof incoming.highestSeenEpoch === 'number' && Number.isFinite(incoming.highestSeenEpoch)
-      ? Math.max(0, Math.floor(incoming.highestSeenEpoch))
-      : 0
   const prevEpoch = prev?.highestSeenEpoch ?? 0
+  const rawIncomingEpoch = incoming.highestSeenEpoch
+  const hasValidIncomingEpoch =
+    typeof rawIncomingEpoch === 'number' &&
+    Number.isSafeInteger(rawIncomingEpoch) &&
+    rawIncomingEpoch >= 0 &&
+    rawIncomingEpoch <= MAX_VALID_HOST_EPOCH
+  const incomingEpoch = hasValidIncomingEpoch ? rawIncomingEpoch : 0
+
+  // Prevent stale lower-epoch packets from rewriting authoritative event metadata or host bindings.
+  if (prev && hasValidIncomingEpoch && incomingEpoch < prevEpoch) {
+    return prev
+  }
+
   const highestSeenEpoch = Math.max(prevEpoch, incomingEpoch)
 
   let authoritativeEventId = prev?.authoritativeEventId || ''
@@ -190,10 +217,12 @@ export function saveEpochWitnessRecord(
     ? incoming.activeHostDeviceId || prev?.activeHostDeviceId
     : prev?.activeHostDeviceId
 
-  const mergedExtra: Record<string, unknown> = {
-    ...(prev?.extra ?? {}),
-    ...(extractRoomExtraMetadata(incoming) ?? {})
-  }
+  const mergedExtra = extractRoomExtraMetadata({
+    extra: {
+      ...(prev?.extra ?? {}),
+      ...(extractRoomExtraMetadata(incoming) ?? {})
+    }
+  }) ?? {}
 
   const merged: EventEpochWitnessRecord = {
     inviteCode: normalizedCode,

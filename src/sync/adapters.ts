@@ -178,6 +178,13 @@ export interface SyncRecordsAdapter {
 export interface SyncWebRtcAdapter {
   blockedSignalingTypes?: readonly string[]
   customMessageHandlers?: WebRtcCustomMessageHandler[]
+  /**
+   * 静默收发日志的消息类型白名单：
+   * 原因：远端开发日志桥接帧（如 DEV_LOG_BATCH / DEV_LOG_ACK）本身就是日志传输载体；若按普通消息每轮
+   * 打印 Sending / Received 控制台日志，会被客户端 console 拦截器再次采集并每 250ms 触发下一轮上传，
+   * 形成“日志采集→上传→打印→再采集”的自我放大死循环。通过适配器注入保持内核领域无关。
+   */
+  silentLogMessageTypes?: readonly string[]
 }
 
 export interface SyncCrdtAdapter {
@@ -316,7 +323,8 @@ export function createDefaultSyncHostAdapters(): SyncHostAdapters {
         'CRDT_SYNC_MSG',
         'CRDT_SYNC_CHUNK'
       ],
-      customMessageHandlers: []
+      customMessageHandlers: [],
+      silentLogMessageTypes: []
     },
     crdt: {
       excludedDiffTables: ['member_identities']
@@ -344,7 +352,8 @@ export function configureSyncHostAdapters(partial: PartialSyncHostAdapters): Syn
       ...prev.webrtc,
       ...(partial.webrtc ?? {}),
       blockedSignalingTypes: partial.webrtc?.blockedSignalingTypes ?? prev.webrtc.blockedSignalingTypes,
-      customMessageHandlers: partial.webrtc?.customMessageHandlers ?? prev.webrtc.customMessageHandlers
+      customMessageHandlers: partial.webrtc?.customMessageHandlers ?? prev.webrtc.customMessageHandlers,
+      silentLogMessageTypes: partial.webrtc?.silentLogMessageTypes ?? prev.webrtc.silentLogMessageTypes
     },
     crdt: {
       ...prev.crdt,

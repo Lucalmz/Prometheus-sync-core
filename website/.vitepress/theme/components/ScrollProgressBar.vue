@@ -24,7 +24,7 @@ onMounted(() => {
   const supportsCssTimeline =
     typeof CSS !== 'undefined' &&
     typeof CSS.supports === 'function' &&
-    CSS.supports('animation-timeline', 'scroll()')
+    CSS.supports('(animation-timeline: scroll()) and (animation-range: 0% 100%)')
 
   const noReducedMotion =
     typeof window !== 'undefined' &&
@@ -64,8 +64,8 @@ onBeforeUnmount(() => {
   pointer-events: none;
   transform-origin: 0 50%;
   transform: scaleX(0);
-  background: linear-gradient(90deg, #f59e0b 0%, #fbbf24 48%, #38bdf8 100%);
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.55);
+  background: var(--nexa-grad-a);
+  box-shadow: 0 0 12px rgba(28, 78, 255, 0.48);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -75,7 +75,7 @@ onBeforeUnmount(() => {
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  @supports (animation-timeline: scroll()) {
+  @supports ((animation-timeline: scroll()) and (animation-range: 0% 100%)) {
     @keyframes pm-scroll-progress {
       from {
         transform: scaleX(0);

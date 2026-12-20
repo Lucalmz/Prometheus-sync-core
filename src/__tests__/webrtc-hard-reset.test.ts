@@ -197,6 +197,10 @@ describe('WebRTC Hard Reset & Channel Teardown Architecture', () => {
 
     await messageCall('scoutingpro27/signal/test', new TextEncoder().encode(JSON.stringify(offerPayload1)))
 
+    // R7 defers RTCPeerConnection allocation until after async trust evaluation completes.
+    await vi.waitFor(() => {
+      expect(vi.mocked(global.RTCPeerConnection).mock.results[0]?.value).toBeDefined()
+    })
     const firstPc = vi.mocked(global.RTCPeerConnection).mock.results[0].value
 
     // Now client reconnects (e.g. Wi-Fi drops and switches to cellular) and sends Offer 2 with sess-2

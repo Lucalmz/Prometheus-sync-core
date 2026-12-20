@@ -101,13 +101,13 @@ onBeforeUnmount(() => {
   min-block-size: 32px;
   padding: 5px 12px;
   border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.36);
-  background: rgba(15, 18, 28, 0.9);
+  border: 1px solid var(--pm-border-strong);
+  background: var(--pm-surface-elevated);
   color: var(--pm-text-strong);
   font-size: 0.78rem;
   font-weight: 600;
   cursor: pointer;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+  box-shadow: 0 2px 8px rgba(26, 11, 84, 0.08);
   transition:
     border-color 0.16s ease-out,
     background-color 0.16s ease-out,
@@ -118,8 +118,9 @@ onBeforeUnmount(() => {
 
 .pm-copy-btn:hover {
   border-color: var(--pm-gold);
-  background: rgba(251, 191, 36, 0.1);
-  box-shadow: 0 0 14px rgba(251, 191, 36, 0.16);
+  background: var(--pm-gold-soft);
+  color: var(--pm-gold);
+  box-shadow: 0 0 14px rgba(28, 78, 255, 0.18);
 }
 
 .pm-copy-btn:active {

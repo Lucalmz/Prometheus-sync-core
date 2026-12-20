@@ -1,4 +1,4 @@
-import type { ConnectionTransportInfo, ConnectionStatus } from '../sync/protocol'
+import type { ConnectionTransportInfo, ConnectionStatus, CustomTurnConfig } from '../sync/protocol'
 import { encryptSignalingData } from '../utils/crypto'
 import {
   buildIceConfiguration,
@@ -67,6 +67,8 @@ export interface PeerConnectionFactoryOptions {
   getClientDcState?: () => RTCDataChannelState | undefined
   isExplicitlyClosed?: () => boolean
   onClientPeerConnected?: (peer: RTCPeerConnection) => void
+  /** 读取当前服务实例隔离的自定义 TURN 配置，防止多实例共用全局状态串扰 */
+  getCustomTurnConfig?: () => CustomTurnConfig | null | undefined
 }
 
 /**
@@ -541,7 +543,8 @@ export class PeerConnectionManager {
     const sessionTag = extras.sessionTag
     const allowTurn = Boolean(extras.allowTurn) || forceRelay
     const config = buildIceConfiguration(allowTurn, forceRelay, {
-      primaryTurnOnly: extras.primaryTurnOnly
+      primaryTurnOnly: extras.primaryTurnOnly,
+      ...(this.options.getCustomTurnConfig ? { customTurnConfig: this.options.getCustomTurnConfig() } : {})
     })
     const hasTurn = (config.iceServers || []).some((s) =>
       (Array.isArray(s.urls) ? s.urls : [s.urls]).some((u) => /^turns?:/i.test(u))
@@ -910,8 +913,25 @@ export class PeerConnectionManager {
       }
 
       if (isHost) {
-        if (state === 'disconnected' || state === 'failed' || state === 'closed') {
+        if (state === 'failed' || state === 'closed') {
           reportFailure(`connection_${state}`)
+          return
+        }
+        if (state === 'disconnected') {
+          if (this.virtualFallbackPeers.has(peer)) {
+            return
+          }
+          // 原因：在 WebRTC 状态机中 connectionState='disconnected' 属于可逆瞬态（如手机 Wi-Fi 漫游切换 AP），
+          // 必须给对端与 ICE 层留出 HOST_DISCONNECT_GRACE_MS (4000ms > Client 3000ms) 自愈窗口，
+          // 超时仍未恢复 'connected' 才回收 PeerConnection，避免单端瞬时波动引发无谓断联。
+          if (!disconnectGraceTimer) {
+            disconnectGraceTimer = setTimeout(() => {
+              disconnectGraceTimer = null
+              if (peer.connectionState !== 'connected') {
+                reportFailure('connection_disconnected')
+              }
+            }, CONNECTION_TIMING.HOST_DISCONNECT_GRACE_MS)
+          }
           return
         }
         this.options.updateHostStatus?.()
@@ -1020,6 +1040,8 @@ export class PeerConnectionManager {
         }
       } else if (iceState === 'disconnected') {
         callbacks.onIceStalled?.(false)
+        // 此处保留通知 UI 层进入 unstable 瞬态（与既有 iceTimeout 测试契约一致），
+        // 真正的恢复保护由上方 connectionState='disconnected' 的 4000ms HOST_DISCONNECT_GRACE_MS 宽限窗口承担。
         if (!this.virtualFallbackPeers.has(peer) && !this.silentUpgradePeers.has(peer)) {
           this.options.setStatus('unstable')
         }

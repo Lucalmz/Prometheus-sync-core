@@ -2,6 +2,8 @@ import type { ConnectionTransportInfo, SyncRoomMetadata, SyncWireMessage } from 
 import { getSyncNamespaceConfig } from '../sync/namespaceConfig'
 import { DataChannelSender } from '../transport/dataChannelSender'
 import {
+  importEcdhPublicKey,
+  deriveSharedAesKey,
   encryptSignalingData,
   decryptSignalingData
 } from '../utils/crypto'
@@ -75,6 +77,8 @@ const MAX_PRE_OFFER_CANDIDATES = 64
 export function createHostSignalingHandler(ctx: HostSessionContext) {
   // 仅用于 host_hello 诊断展示（真实 IPv6 直连依赖 ICE 的 STUN srflx / prflx 候选，不依赖此值）
   let cachedHostIpv6: string | null = null
+  const seenOpenFrameIvs = new Set<string>()
+  const MAX_SEEN_OPEN_IVS = 512
 
   probeLocalInterfaceIpv6()
     .then((ip) => {
@@ -104,19 +108,42 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
         hostSessionId,
         deviceId: localDeviceId
       })
-      signaling.send(
-        {
-          type: 'host_hello',
-          hostSessionId,
-          hostIpv6: cachedHostIpv6 || undefined,
-          ecdhPublicKey: localEcdhPubHex,
-          deviceId: localDeviceId,
-          hostEpoch: ctx.getHostEpoch?.() || 1,
-          username: ctx.getUsername?.() || '',
-          userId: ctx.getUserId?.() || ''
-        },
-        sender
-      )
+      const sendHostHello = (encryptedCustomTurnConfig?: any) => {
+        signaling.send(
+          {
+            type: 'host_hello',
+            hostSessionId,
+            hostIpv6: cachedHostIpv6 || undefined,
+            ecdhPublicKey: localEcdhPubHex,
+            deviceId: localDeviceId,
+            hostEpoch: ctx.getHostEpoch?.() || 1,
+            username: ctx.getUsername?.() || '',
+            userId: ctx.getUserId?.() || '',
+            ...(encryptedCustomTurnConfig ? { encryptedCustomTurnConfig } : {})
+          },
+          sender
+        )
+      }
+      const customTurn = ctx.getCurrentEventMetadata?.()?.customTurnConfig
+      const localKeyPair = ctx.getLocalEcdhKeyPair()
+      // 原因：自定义 TURN 凭证不能明文广播在公共 MQTT 房间，但若等 Answer 甚至 DataChannel 打开后才下发，
+      // 对称 NAT 移动端的首轮 TURN 兜底会出现“先要连上才能拿到中继配置”的鸡生蛋死结；
+      // 借 client_hello 已携带公钥的时机用 ECDH+AES-GCM 密文随单播 host_hello 提前投递。
+      if (customTurn && data.ecdhPublicKey && localKeyPair) {
+        void ctx.enqueueHostTask(sender, async () => {
+          let encryptedTurn: any = undefined
+          try {
+            const clientPub = await importEcdhPublicKey(data.ecdhPublicKey)
+            const sharedKey = await deriveSharedAesKey(localKeyPair.privateKey, clientPub)
+            encryptedTurn = await encryptSignalingData(sharedKey, JSON.stringify(customTurn))
+          } catch (err) {
+            log.warn(`Failed to encrypt customTurnConfig in host_hello for ${sender}:`, err)
+          }
+          sendHostHello(encryptedTurn)
+        })
+      } else {
+        sendHostHello()
+      }
       return
     }
 
@@ -254,7 +281,8 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
                   )
                 }
               }
-              if ((sas.clientSasStates.get(sender) || 'VERIFIED') === 'VERIFIED') {
+              // Fail closed: never fire onPeerDataChannelOpen if SAS state is absent or unverified.
+              if (sas.clientSasStates.get(sender) === 'VERIFIED') {
                 ctx.callbacks.onPeerDataChannelOpen?.(sender)
               }
             }
@@ -346,6 +374,93 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
           !(existing.dc as any)?.isVirtual
         )
 
+        const cleanupStagedProbeEntry = () => {
+          const existingStaged = stagedClients.get(sender)
+          if (!existingStaged) return
+          if (existingStaged.drainingVirtualDc) {
+            try { existingStaged.drainingVirtualDc.close() } catch {}
+            existingStaged.drainingVirtualDc = undefined
+          }
+          if (existingStaged.sender) {
+            try { existingStaged.sender.abort('Superseded staged probe') } catch {}
+            existingStaged.sender = undefined
+          }
+          if (existingStaged.dc) {
+            existingStaged.dc.onmessage = null
+            existingStaged.dc.onopen = null
+            existingStaged.dc.onclose = null
+            existingStaged.dc.onerror = null
+            try { existingStaged.dc.close() } catch {}
+          }
+          if (existingStaged.pc) {
+            existingStaged.pc.onicecandidate = null
+            existingStaged.pc.onconnectionstatechange = null
+            existingStaged.pc.oniceconnectionstatechange = null
+            try { existingStaged.pc.ondatachannel = () => {} } catch {}
+            try { existingStaged.pc.close() } catch {}
+          }
+          stagedClients.delete(sender)
+        }
+
+        // Snapshot prior SAS & peer state BEFORE deriving new keys so decrypt failures roll back cleanly
+        // and trust verification can accurately detect in-session ECDH key flapping (R7/R8/R9).
+        const hadExistingClient = clients.has(sender)
+        const prevPubHex = sas.clientEcdhPubHexes.get(sender)
+        const prevSasState = sas.clientSasStates.get(sender)
+        const prevFingerprint = sas.clientFingerprints.get(sender)
+        const prevSharedKey = sas.clientSharedKeys.get(sender)
+        const prevDeviceId = sas.clientDeviceIds.get(sender)
+        const prevVerifiedIdentity = sas.clientVerifiedIdentities.get(sender)
+        const restoreSasSnapshot = () => {
+          if (prevPubHex !== undefined) sas.clientEcdhPubHexes.set(sender, prevPubHex)
+          else sas.clientEcdhPubHexes.delete(sender)
+          if (prevSasState !== undefined) sas.clientSasStates.set(sender, prevSasState)
+          else sas.clientSasStates.delete(sender)
+          if (prevFingerprint !== undefined) sas.clientFingerprints.set(sender, prevFingerprint)
+          else sas.clientFingerprints.delete(sender)
+          if (prevSharedKey !== undefined) sas.clientSharedKeys.set(sender, prevSharedKey)
+          else sas.clientSharedKeys.delete(sender)
+          if (prevDeviceId !== undefined) sas.clientDeviceIds.set(sender, prevDeviceId)
+          else sas.clientDeviceIds.delete(sender)
+          if (prevVerifiedIdentity !== undefined) sas.clientVerifiedIdentities.set(sender, prevVerifiedIdentity)
+          else sas.clientVerifiedIdentities.delete(sender)
+        }
+
+        // Derive shared AES key from client's public key & compute SAS fingerprint BEFORE creating PC / mutating clients.
+        await deriveHostPeerSharedKeyAndSas(ctx, sender, data)
+
+        // Decrypt offer if encrypted
+        let offerData = data.offer
+        if (data.offer && data.offer.ciphertext) {
+          if (!sas.clientSharedKeys.has(sender)) {
+            console.warn('[WebRTC Host] Encrypted offer arrived without derived shared AES key; dropping.')
+            restoreSasSnapshot()
+            if (isSilentUpgradeProbe) cleanupStagedProbeEntry()
+            return
+          }
+          try {
+            const decryptedStr = await decryptSignalingData(sas.clientSharedKeys.get(sender)!, data.offer)
+            offerData = JSON.parse(decryptedStr)
+          } catch (err) {
+            console.warn('[WebRTC Host] Failed to decrypt offer SDP:', err)
+            restoreSasSnapshot()
+            if (isSilentUpgradeProbe) cleanupStagedProbeEntry()
+            return
+          }
+        }
+
+        // Verify ticket & evaluate TOFU peer trust BEFORE allocating RTCPeerConnection or inserting into clients.
+        const trustPassed = await verifyAndEvaluateHostPeerTrust(ctx, sender, data, offerData, {
+          prevPubHex,
+          hadExistingClient
+        })
+        if (!trustPassed) {
+          if (isSilentUpgradeProbe) {
+            cleanupStagedProbeEntry()
+          }
+          return
+        }
+
         if (isIceRestart && existing) {
           log.info(`Performing in-place ICE restart renegotiation for existing peer ${sender}`)
           const allowTurnOnRestart = Boolean(data.allowTurn || data.offer?.allowTurn || data.forceRelay)
@@ -361,32 +476,7 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
           clientData = existing
         } else if (isSilentUpgradeProbe) {
           log.info(`Staging non-destructive direct probe PC for ${sender} while keeping active connection alive`)
-          const existingStaged = stagedClients.get(sender)
-          if (existingStaged) {
-            if (existingStaged.drainingVirtualDc) {
-              try { existingStaged.drainingVirtualDc.close() } catch {}
-              existingStaged.drainingVirtualDc = undefined
-            }
-            if (existingStaged.sender) {
-              try { existingStaged.sender.abort('Superseded staged probe') } catch {}
-              existingStaged.sender = undefined
-            }
-            if (existingStaged.dc) {
-              existingStaged.dc.onmessage = null
-              existingStaged.dc.onopen = null
-              existingStaged.dc.onclose = null
-              existingStaged.dc.onerror = null
-              try { existingStaged.dc.close() } catch {}
-            }
-            if (existingStaged.pc) {
-              existingStaged.pc.onicecandidate = null
-              existingStaged.pc.onconnectionstatechange = null
-              existingStaged.pc.oniceconnectionstatechange = null
-              try { existingStaged.pc.ondatachannel = () => {} } catch {}
-              try { existingStaged.pc.close() } catch {}
-            }
-            stagedClients.delete(sender)
-          }
+          cleanupStagedProbeEntry()
           let pcRef: RTCPeerConnection
           const onDisconnect = () => {
             if (pcRef) makeOnDisconnect(pcRef)()
@@ -444,32 +534,7 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
             }
             clients.delete(sender)
           }
-          const existingStaged = stagedClients.get(sender)
-          if (existingStaged) {
-            if (existingStaged.drainingVirtualDc) {
-              try { existingStaged.drainingVirtualDc.close() } catch {}
-              existingStaged.drainingVirtualDc = undefined
-            }
-            if (existingStaged.sender) {
-              try { existingStaged.sender.abort('Staged connection torn down by new session offer') } catch {}
-              existingStaged.sender = undefined
-            }
-            if (existingStaged.dc) {
-              existingStaged.dc.onmessage = null
-              existingStaged.dc.onopen = null
-              existingStaged.dc.onclose = null
-              existingStaged.dc.onerror = null
-              try { existingStaged.dc.close() } catch {}
-            }
-            if (existingStaged.pc) {
-              existingStaged.pc.onicecandidate = null
-              existingStaged.pc.onconnectionstatechange = null
-              existingStaged.pc.oniceconnectionstatechange = null
-              try { existingStaged.pc.ondatachannel = () => {} } catch {}
-              try { existingStaged.pc.close() } catch {}
-            }
-            stagedClients.delete(sender)
-          }
+          cleanupStagedProbeEntry()
           let pcRef: RTCPeerConnection
           const onDisconnect = () => {
             if (pcRef) makeOnDisconnect(pcRef)()
@@ -495,33 +560,6 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
             pendingCandidates: []
           }
           clients.set(sender, clientData)
-        }
-
-        // Derive shared AES key from client's public key & compute SAS fingerprint
-        await deriveHostPeerSharedKeyAndSas(ctx, sender, data)
-
-        // Decrypt offer if encrypted
-        let offerData = data.offer
-        if (data.offer && data.offer.ciphertext && sas.clientSharedKeys.has(sender)) {
-          try {
-            const decryptedStr = await decryptSignalingData(sas.clientSharedKeys.get(sender)!, data.offer)
-            offerData = JSON.parse(decryptedStr)
-          } catch (err) {
-            console.warn('[WebRTC Host] Failed to decrypt offer SDP:', err)
-            if (stagedClients.get(sender) === clientData) {
-              makeOnDisconnect(clientData.pc)()
-            }
-            return
-          }
-        }
-
-        // Verify ticket & evaluate TOFU peer trust
-        const trustPassed = await verifyAndEvaluateHostPeerTrust(ctx, sender, data, offerData)
-        if (!trustPassed) {
-          if (stagedClients.get(sender) === clientData) {
-            makeOnDisconnect(clientData.pc)()
-          }
-          return
         }
 
         const pc = clientData.pc
@@ -574,8 +612,11 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
           customTurnConfig: ctx.getCurrentEventMetadata()?.customTurnConfig ?? null
         }
 
-        let answerPayload: any = optimizedAnswer
         const isAnswerEncrypted = sas.clientSharedKeys.has(sender)
+        let answerPayload: any = isAnswerEncrypted
+          ? optimizedAnswer
+          // Never send customTurnConfig credentials in plaintext when no shared AES key is established.
+          : { type: answer.type, sdp: finalizedAnswerSdp }
         if (isAnswerEncrypted) {
           try {
             answerPayload = await encryptSignalingData(
@@ -583,7 +624,8 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
               JSON.stringify(optimizedAnswer)
             )
           } catch (err) {
-            log.warn(`Failed to encrypt answer for ${sender}, sending plaintext fallback:`, err)
+            log.warn(`Failed to encrypt answer for ${sender}, sending plaintext fallback without TURN credentials:`, err)
+            answerPayload = { type: answer.type, sdp: finalizedAnswerSdp }
           }
         }
 
@@ -671,11 +713,31 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
       })
     } else if (data.encrypted) {
       ctx.enqueueHostTask(sender, async () => {
+        const targetHolder = clients.get(sender)
+        if (!targetHolder) return
+        // Fail closed: unverified or rejected peers cannot open a VirtualDataChannel or inject frames.
+        const peerSasState = sas.clientSasStates.get(sender) ?? 'PENDING_VERIFICATION'
+        if (peerSasState !== 'VERIFIED') {
+          log.warn(`[Security] Dropped encrypted virtual frame from unverified peer ${sender} (state=${peerSasState})`)
+          return
+        }
         const sharedKey = sas.clientSharedKeys.get(sender)
         const frame = await tryDecryptVirtualFrame(sharedKey, data.encrypted)
         if (!frame) return
-        const targetHolder = clients.get(sender)
-        if (!targetHolder) return
+        // Reject reflected Host-to-Client frames echoed back to Host.
+        if (frame.dir === 'h2c') {
+          log.warn(`[Security] Dropped reflected h2c virtual frame from ${sender}`)
+          return
+        }
+        if (frame.vdc === 'open') {
+          const openKey = `${sender}:${frame.sessionId}:${frame.iv}`
+          if (seenOpenFrameIvs.has(openKey)) return
+          if (seenOpenFrameIvs.size >= MAX_SEEN_OPEN_IVS) {
+            const oldest = seenOpenFrameIvs.values().next().value
+            if (oldest) seenOpenFrameIvs.delete(oldest)
+          }
+          seenOpenFrameIvs.add(openKey)
+        }
 
         const hasOpenNativeDc = Boolean(
           targetHolder.dc &&
@@ -692,6 +754,7 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
             const vdc = new VirtualDataChannel({
               label: getSyncNamespaceConfig().virtualDataChannelLabel,
               sessionId: frame.sessionId,
+              direction: 'h2c',
               getSignaling: ctx.getSignaling,
               getSharedAesKey: () => sas.clientSharedKeys.get(sender) || null,
               getTargetPeerId: () => sender
@@ -728,7 +791,7 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
                   sender
                 )
               }
-              if ((sas.clientSasStates.get(sender) || 'VERIFIED') === 'VERIFIED') {
+              if (sas.clientSasStates.get(sender) === 'VERIFIED') {
                 ctx.callbacks.onPeerDataChannelOpen?.(sender)
               }
             }
@@ -751,6 +814,10 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
           ? targetHolder.dc
           : targetHolder.drainingVirtualDc
         if (frame.vdc === 'data' && typeof frame.payload === 'string' && (recipientDc as any)?.receiveDecryptedPayload) {
+          if (typeof (recipientDc as any).validateIncomingFrame === 'function' && !(recipientDc as any).validateIncomingFrame(frame)) {
+            log.warn(`[Security] Dropped replayed or invalid virtual frame from ${sender}`)
+            return
+          }
           ;(recipientDc as any).receiveDecryptedPayload(frame.payload)
         }
       })
@@ -831,15 +898,13 @@ export function createHostSignalingHandler(ctx: HostSessionContext) {
         }
       })
     } else if (data.type === 'sas_verified') {
-      log.info(`Peer ${sender} confirmed SAS verification`)
-      if (sas.clientSasStates.get(sender) === 'PENDING_VERIFICATION') {
-        if (ctx.confirmSas) {
-          ctx.confirmSas(sender)
-        } else {
-          sas.confirmSas(sender, true, currentInviteCode, ctx.callbacks, ctx.sendMessage, ctx.handleChannelMessage)
-        }
-      }
+      // Security: remote sas_verified MUST NOT auto-approve local PENDING_VERIFICATION state,
+      // otherwise an untrusted MITM peer can unilaterally self-approve and persist MANUAL_VERIFIED.
+      log.info(`Peer ${sender} reported remote SAS confirmation; awaiting local confirmation.`)
     } else if (data.type === 'sas_rejected') {
+      if (!clients.has(sender) && !stagedClients.has(sender) && !sas.clientSasStates.has(sender)) {
+        return
+      }
       log.warn(`Peer ${sender} rejected SAS verification. Reason: ${data.reason || 'Rejected by peer'}`)
       ctx.rejectSas(sender, data.reason || 'Rejected by peer')
     }

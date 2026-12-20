@@ -412,24 +412,31 @@ export const TURN_SERVERS: RTCIceServer[] = [
 
 let activeCustomTurnConfig: CustomTurnConfig | null = null
 
-export function setCustomTurnConfig(config: CustomTurnConfig | null | undefined): void {
+/**
+ * 归一化并校验自定义 TURN 配置。
+ * 将校验逻辑独立出来的原因：同时服务于模块级向后兼容入口与每服务实例隔离的 CustomTurnConfig，
+ * 避免多房间/多实例共用单一模块全局变量导致的跨赛事凭证串扰或清零泄漏。
+ */
+export function normalizeCustomTurnConfig(config: CustomTurnConfig | null | undefined): CustomTurnConfig | null {
   if (!config || !Array.isArray(config.urls)) {
-    activeCustomTurnConfig = null
-    return
+    return null
   }
   const cleanUrls = config.urls
     .map((u) => (typeof u === 'string' ? u.trim() : ''))
     .filter((u) => /^turns?:/i.test(u))
   const username = typeof config.username === 'string' ? config.username.trim() : ''
   if (cleanUrls.length === 0 || !username) {
-    activeCustomTurnConfig = null
-    return
+    return null
   }
-  activeCustomTurnConfig = {
+  return {
     urls: cleanUrls,
     username,
     credential: typeof config.credential === 'string' ? config.credential : ''
   }
+}
+
+export function setCustomTurnConfig(config: CustomTurnConfig | null | undefined): void {
+  activeCustomTurnConfig = normalizeCustomTurnConfig(config)
 }
 
 export function getCustomTurnConfig(): CustomTurnConfig | null {
@@ -438,12 +445,20 @@ export function getCustomTurnConfig(): CustomTurnConfig | null {
     : null
 }
 
-export function getEffectiveTurnServers(): RTCIceServer[] {
-  if (activeCustomTurnConfig && activeCustomTurnConfig.urls.length > 0) {
-    return activeCustomTurnConfig.urls.map((u) => ({
+/**
+ * 获取当前应注入 ICE 的 TURN 服务器池。
+ * 原因：当传入实例级 overrideConfig（包含显式传入 null 表示“本房间未配置自定义 TURN”）时，
+ * 绝不回退读取模块级 activeCustomTurnConfig，防止上一个房间的自定义 TURN 配置残留污染当前房间。
+ * 仅在未传 overrideConfig (undefined) 时保留旧的模块全局兼容行为。
+ */
+export function getEffectiveTurnServers(overrideConfig?: CustomTurnConfig | null): RTCIceServer[] {
+  const effectiveConfig =
+    overrideConfig !== undefined ? normalizeCustomTurnConfig(overrideConfig) : activeCustomTurnConfig
+  if (effectiveConfig && effectiveConfig.urls.length > 0) {
+    return effectiveConfig.urls.map((u) => ({
       urls: u,
-      username: activeCustomTurnConfig!.username,
-      credential: activeCustomTurnConfig!.credential || ''
+      username: effectiveConfig.username,
+      credential: effectiveConfig.credential || ''
     }))
   }
   return TURN_SERVERS
@@ -462,7 +477,7 @@ export function getEffectiveTurnServers(): RTCIceServer[] {
 export function buildIceConfiguration(
   allowTurn = false,
   forceRelay = false,
-  opts?: { primaryTurnOnly?: boolean }
+  opts?: { primaryTurnOnly?: boolean; customTurnConfig?: CustomTurnConfig | null }
 ): RTCConfiguration {
   const useTurn = allowTurn || forceRelay || Boolean((globalThis as any).__TEST_FORCE_ALLOW_TURN__)
   const isTestEnv =
@@ -484,7 +499,10 @@ export function buildIceConfiguration(
     stunServers = [{ urls: selectStunUrls() }]
   }
 
-  const effectiveTurnServers = getEffectiveTurnServers()
+  const effectiveTurnServers =
+    opts && 'customTurnConfig' in opts
+      ? getEffectiveTurnServers(opts.customTurnConfig)
+      : getEffectiveTurnServers()
   const turnPool =
     opts?.primaryTurnOnly && effectiveTurnServers.length > 0
       ? [effectiveTurnServers[0]!]
@@ -513,6 +531,12 @@ export const CONNECTION_TIMING = {
   VIRTUAL_FALLBACK_DELAY_MS: 3800,
   /** Client：connectionState=disconnected 后等待 ICE 自愈的宽限期 */
   CLIENT_DISCONNECT_GRACE_MS: 3000,
+  /**
+   * Host：connectionState=disconnected 后等待 ICE 自愈的宽限期（必须严格大于 Client 宽限期 3000ms）。
+   * 原因：Wi-Fi 跨 AP 漫游或短暂无线丢包时，libwebrtc 会先进入可逆瞬态 'disconnected'；
+   * 若 Host 0ms 立即关闭 PeerConnection，会让 Client 3000ms 的漫游自愈窗口形同虚设并直接踢断健康会话。
+   */
+  HOST_DISCONNECT_GRACE_MS: 4000,
   /** Host：从未连通的 PeerConnection 的回收时限（必须大于 CLIENT_CONNECT_TIMEOUT_MS） */
   HOST_PENDING_GC_MS: 45000,
   /** ICE checking 停滞 UI 提示阈值（仅提示，不触发任何拆除动作） */

@@ -75,34 +75,57 @@ export function encodeCrdtSyncFrames(
   return slices.map((chunkData, chunkIndex) => buildCandidateFrame(chunkData, chunkIndex, totalChunks))
 }
 
+export const MAX_CRDT_CHUNKS_PER_MSG = 512
+export const MAX_CRDT_PENDING_MESSAGES = 64
+export const MAX_CRDT_TOTAL_BYTES = 16 * 1024 * 1024
+export const MAX_CRDT_CHUNK_DATA_CHARS = 256 * 1024
+
 interface PendingTransfer {
   totalChunks: number
   receivedCount: number
+  totalBytes: number
   chunks: Array<string | undefined>
   createdAt: number
 }
 
 export function createCrdtChunkReassembler(ttlMs = 30_000) {
   const pending = new Map<string, PendingTransfer>()
+  let totalBufferedBytes = 0
+
+  function deletePending(key: string): void {
+    const entry = pending.get(key)
+    if (!entry) return
+    totalBufferedBytes = Math.max(0, totalBufferedBytes - entry.totalBytes)
+    pending.delete(key)
+  }
 
   function pruneExpired(now = Date.now()): void {
     for (const [id, entry] of pending.entries()) {
       if (now - entry.createdAt > ttlMs) {
-        pending.delete(id)
+        deletePending(id)
       }
     }
   }
 
-  function pushChunk(chunk: WebRtcCrdtSyncChunk): WebRtcCrdtSyncMsg | null {
+  function pushChunk(chunk: WebRtcCrdtSyncChunk, peerScope?: string): WebRtcCrdtSyncMsg | null {
+    // Reject non-integer, out-of-range, or oversized chunk headers before allocating arrays
+    // so crafted packets cannot throw RangeError or exhaust memory.
     if (
       !chunk ||
       chunk.type !== 'CRDT_SYNC_CHUNK' ||
-      !chunk.transferId ||
-      typeof chunk.chunkIndex !== 'number' ||
+      typeof chunk.transferId !== 'string' ||
+      chunk.transferId.length === 0 ||
+      chunk.transferId.length > 128 ||
       typeof chunk.totalChunks !== 'number' ||
-      chunk.totalChunks <= 0 ||
+      !Number.isSafeInteger(chunk.totalChunks) ||
+      chunk.totalChunks < 1 ||
+      chunk.totalChunks > MAX_CRDT_CHUNKS_PER_MSG ||
+      typeof chunk.chunkIndex !== 'number' ||
+      !Number.isSafeInteger(chunk.chunkIndex) ||
       chunk.chunkIndex < 0 ||
-      chunk.chunkIndex >= chunk.totalChunks
+      chunk.chunkIndex >= chunk.totalChunks ||
+      typeof chunk.chunkData !== 'string' ||
+      chunk.chunkData.length > MAX_CRDT_CHUNK_DATA_CHARS
     ) {
       return null
     }
@@ -110,27 +133,45 @@ export function createCrdtChunkReassembler(ttlMs = 30_000) {
     const now = Date.now()
     pruneExpired(now)
 
-    let entry = pending.get(chunk.transferId)
+    const scopedKey = `${peerScope ?? '__default__'}::${chunk.transferId}`
+    let entry = pending.get(scopedKey)
     if (!entry) {
+      if (pending.size >= MAX_CRDT_PENDING_MESSAGES || totalBufferedBytes + chunk.chunkData.length > MAX_CRDT_TOTAL_BYTES) {
+        return null
+      }
       entry = {
         totalChunks: chunk.totalChunks,
         receivedCount: 0,
+        totalBytes: 0,
         chunks: new Array<string | undefined>(chunk.totalChunks),
         createdAt: now
       }
-      pending.set(chunk.transferId, entry)
+      pending.set(scopedKey, entry)
+    } else if (entry.totalChunks !== chunk.totalChunks) {
+      // Mismatched totalChunks for the same transferId indicates corruption or injection; drop the transfer.
+      deletePending(scopedKey)
+      return null
+    }
+
+    const prevChunkLen = entry.chunks[chunk.chunkIndex]?.length ?? 0
+    const nextBufferedBytes = totalBufferedBytes - prevChunkLen + chunk.chunkData.length
+    if (nextBufferedBytes > MAX_CRDT_TOTAL_BYTES) {
+      deletePending(scopedKey)
+      return null
     }
 
     if (entry.chunks[chunk.chunkIndex] === undefined) {
       entry.receivedCount++
     }
     entry.chunks[chunk.chunkIndex] = chunk.chunkData
+    entry.totalBytes = entry.totalBytes - prevChunkLen + chunk.chunkData.length
+    totalBufferedBytes = nextBufferedBytes
 
     if (entry.receivedCount < entry.totalChunks) {
       return null
     }
 
-    pending.delete(chunk.transferId)
+    deletePending(scopedKey)
     try {
       const joined = entry.chunks.join('')
       const parsed = JSON.parse(joined)
@@ -145,6 +186,7 @@ export function createCrdtChunkReassembler(ttlMs = 30_000) {
 
   function clear(): void {
     pending.clear()
+    totalBufferedBytes = 0
   }
 
   function pendingCount(): number {

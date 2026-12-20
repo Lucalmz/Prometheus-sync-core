@@ -125,7 +125,7 @@ export const DOC_PAGE_OVERLAYS_ZH: Record<string, DocPageZhOverlay> = {
           namespace: '逻辑应用命名空间标识。',
           clientIdPrefix: '自动生成的 MQTT Client ID 前缀。',
           topicPrefix: 'MQTT 信令主题根路径（默认 "${ns}/signal"）。',
-          topicHashSuffix: '对房间号做 SHA-256 Topic 哈希前拼接的后缀。',
+          topicHashSuffix: '参与 PBKDF2-HMAC-SHA256 topic-v2 主题派生（deriveSignalingTopicHash）的域后缀。',
           pbkdf2Salt: 'PBKDF2 派生信令 HMAC 密钥时使用的盐值。',
           hkdfSalt: 'HKDF 密钥派生盐值。',
           ecdhFallbackSeedPrefix: '缺乏 SubtleCrypto 时的回退种子前缀。',
@@ -257,7 +257,7 @@ export const DOC_PAGE_OVERLAYS_ZH: Record<string, DocPageZhOverlay> = {
         ]
       },
       SignalingChannel: {
-        summary: '处理 HMAC 签名信封、NonceLruCache 防重放、保留 epoch_beacon 更新与入房前房间见证探测。'
+        summary: '处理 PBKDF2-HMAC topic-v2 主题哈希、fail-closed HMAC 签名信封、强制 Nonce/Timestamp 与 NonceLruCache 防重放、保留 epoch_beacon 校验与入房前房间见证探测。'
       }
     }
   },
@@ -274,7 +274,7 @@ export const DOC_PAGE_OVERLAYS_ZH: Record<string, DocPageZhOverlay> = {
         ]
       },
       epochStore: {
-        summary: '协调启动探测窗口、保留任期信标、热备降级及优雅 HOST_LEAVING 退场过渡。',
+        summary: '协调启动探测窗口、保留任期信标、热备降级、见证节点去重、有界纪元围栏（MAX_VALID_HOST_EPOCH）及优雅 HOST_LEAVING 退场过渡。',
         notes: [
           '辅助守卫函数：extractRoomExtraMetadata、isPlaceholderEventId、isPlaceholderHostUserId。'
         ]
@@ -295,7 +295,7 @@ export const DOC_PAGE_OVERLAYS_ZH: Record<string, DocPageZhOverlay> = {
         ]
       },
       VirtualDataChannel: {
-        summary: 'UDP 不可达时 VirtualDataChannel 通过信令信道承载 AES-256-GCM 密文隧道，待原生 SCTP 建通后无损排空热切回。setupSelfHealing 带防抖节流监听 online 与 visibilitychange。'
+        summary: 'UDP 不可达时 VirtualDataChannel 通过信令信道承载 AES-256-GCM 密文隧道（含 c2h/h2c 方向标签、滑动窗口序号与 IV 防重放），待原生 SCTP 建通后无损排空热切回。setupSelfHealing 带防抖节流与 disposed 守卫监听 online 与 visibilitychange。'
       }
     }
   },
@@ -419,7 +419,7 @@ export const DOC_PAGE_OVERLAYS_ZH: Record<string, DocPageZhOverlay> = {
     sections: {
       crypto: {
         heading: '加密与防重放原语',
-        summary: '提供完整 ECDH P-256、AES-GCM、ECDSA 与 HMAC-SHA256 能力，并在缺少 crypto.subtle 时自动回退到 pureJsSha256、pureJsHmacSha256Bytes 与 pureJsPbkdf2Sha256。',
+        summary: '提供完整 ECDH P-256、AES-GCM（强制 CSPRNG 随机 IV）、ECDSA、fail-closed HMAC-SHA256 与 Wire Protocol v2 PBKDF2-HMAC 主题哈希派生，并在缺少 crypto.subtle 时自动回退到 pureJsSha256、pureJsHmacSha256Bytes 与 pureJsPbkdf2Sha256。',
         notes: [
           'ECDH 与 SAS：generateEcdhKeyPair、exportEcdhPublicKey、importEcdhPublicKey、deriveSharedAesKey、encryptSignalingData、decryptSignalingData、computeSecurityFingerprint。',
           'ECDSA：generateEcdsaKeyPair、exportEcdsaPublicKey、importEcdsaPublicKey、signDataEcdsa、verifyDataEcdsa。'

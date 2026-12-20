@@ -136,7 +136,10 @@ describe('Sync Core Boundary, Namespace Isolation & Standalone Runtime', () => {
     expect(channel.clientId.startsWith('acme-sync-')).toBe(true)
     expect(channel.clientId).not.toContain('sp27')
 
-    const expectedHash = await (await import('../utils/crypto')).sha256Hex('ROOM42-acme-sync')
+    const cryptoMod = await import('../utils/crypto')
+    const expectedHash = await cryptoMod.deriveSignalingTopicHash((channel as any).hmacKey, 'ROOM42', '-acme-sync')
+    const legacyHash = await cryptoMod.sha256Hex('ROOM42-acme-sync')
+    expect(expectedHash).not.toBe(legacyHash)
     expect((channel as any).topic).toBe(`acme-sync/signal/${expectedHash}`)
     expect((channel as any).topic).not.toContain('scoutingpro')
 
@@ -437,5 +440,94 @@ describe('Sync Core Boundary, Namespace Isolation & Standalone Runtime', () => {
     expect(fullSyncSpy).toHaveBeenCalledWith('host')
 
     runtime.cleanupRoom()
+  })
+
+  it('preserves transient recovery gate when delayed onPeerDataChannelOpen("host") arrives after clock calibration', async () => {
+    resetSyncHostAdapters()
+    let currentStatus: any = 'waiting'
+    let capturedCallbacks: any = null
+
+    const mockRtc = {
+      host: vi.fn().mockResolvedValue(undefined),
+      join: vi.fn().mockResolvedValue(undefined),
+      requestSync: vi.fn(),
+      disconnect: vi.fn(),
+      updateCallbacks: vi.fn((next: any) => {
+        capturedCallbacks = { ...(capturedCallbacks || {}), ...next }
+      }),
+      isHostMode: () => false,
+      isStandbyHost: () => false,
+      sendMessage: vi.fn().mockResolvedValue(undefined)
+    }
+    let currentRtc: any = mockRtc
+    const onTransientRecovery = vi.fn().mockResolvedValue(undefined)
+
+    const runtime = useSyncRoomRuntime({
+      getRoomId: () => 'room-cal-race',
+      getRoomMetadata: () => ({ id: 'room-cal-race', name: 'Cal Race Room', inviteCode: 'CALR26', hostId: 'host-u1' }),
+      getIdentity: () => ({ userId: 'client-u1', username: 'Client1', token: 'tok-1' }),
+      canActAsHost: () => false,
+      isRoomHost: () => false,
+      isSessionConflictActive: () => false,
+      isStandbyHost: () => false,
+      getConnectionStatus: () => currentStatus,
+      getCurrentRtcService: () => currentRtc,
+      setCurrentRtcService: (rtc) => {
+        currentRtc = rtc
+      },
+      setCrdtSyncTrigger: () => {},
+      events: {
+        onStatusChange: (s) => {
+          currentStatus = s
+        },
+        onTransientRecovery
+      }
+    })
+
+    const handle = getOrCreateEventCrdt('room-cal-race', { enableHttp: false, enableIndexedDb: false })
+    await runtime.attachCrdtHandle(handle)
+    const hub = runtime.getCrdtHub()!
+    const fullSyncSpy = vi.spyOn(hub, 'triggerFullSyncWithPeer').mockResolvedValue(true)
+
+    await runtime.setupRoom()
+    expect(mockRtc.updateCallbacks).toHaveBeenCalledTimes(1)
+    capturedCallbacks = mockRtc.updateCallbacks.mock.calls[0]![0]
+    expect(capturedCallbacks).toBeTruthy()
+
+    let nowMs = 1_700_000_000_000
+    const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => nowMs)
+    try {
+      // 1. Initial connect fires status='connected' first -> triggers initial REQUEST_SYNC & sets hostChannelNeedsFullSync=false
+      currentStatus = 'connected'
+      await runtime.handleStatusTransition('connected', 'connecting')
+      expect(mockRtc.requestSync).toHaveBeenCalledTimes(1)
+      expect(fullSyncSpy).toHaveBeenCalledTimes(1)
+
+      // 2. 80ms later, clock calibration finishes and fires delayed onPeerDataChannelOpen('host')
+      nowMs += 80
+      capturedCallbacks.onPeerDataChannelOpen('host')
+
+      // 3. Later transient degraded -> connected recovery on the same still-open channel MUST NOT re-trigger REQUEST_SYNC
+      nowMs += 5000
+      currentStatus = 'degraded'
+      capturedCallbacks.onStatusChange('degraded')
+      currentStatus = 'connected'
+      await runtime.handleStatusTransition('connected', 'degraded')
+
+      expect(onTransientRecovery).toHaveBeenCalledTimes(1)
+      expect(mockRtc.requestSync).toHaveBeenCalledTimes(1)
+      expect(fullSyncSpy).toHaveBeenCalledTimes(1)
+
+      // 4. Positive control: real DC close + reopen MUST trigger full resync again
+      nowMs += 5000
+      capturedCallbacks.onPeerDataChannelClose('host')
+      capturedCallbacks.onPeerDataChannelOpen('host')
+      await runtime.handleStatusTransition('connected', 'connecting')
+      expect(mockRtc.requestSync).toHaveBeenCalledTimes(2)
+      expect(fullSyncSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      nowSpy.mockRestore()
+      runtime.cleanupRoom()
+    }
   })
 })

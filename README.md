@@ -6,11 +6,11 @@
 
 ## 特性
 
-- **双栈混合信令 (`SignalingChannel`)**：支持公网 MQTT Failover（EMQX / HiveMQ / Mosquitto）与局域网 WebSocket（`/ws/signal/{room}`）双发、PBKDF2 + HMAC-SHA256 防篡改签名、`NonceLruCache` 防重放及保留任期信标（`epoch_beacon`）。
-- **主备选举与 Epoch Fencing (`hostElection` / `epochStore`)**：基于 `compareHostAuthority` 的确定性全序主机仲裁、跨设备接管任期递增与 `HOST_LEAVING` 优雅退场。
-- **ECDH + SAS 信任门禁与虚拟隧道 (`sasManager` / `virtualDataChannel`)**：P-256 ECDH 密钥交换、SAS 指纹人工核验队列门禁、AES-256-GCM 虚拟 DataChannel 兜底与无感热切回。
-- **ICE 优先级优化与自适应心跳 (`iceCandidateOptimizer` / `connectivity` / `clientHeartbeat`)**：IPv6/直连优先、代理出口降权、对称 NAT 端口预测、分段 TURN 升级及基于 RTT 的自适应心跳恢复。
-- **TinyBase CRDT 同步与安全护栏 (`crdtStore` / `crdtChunker` / `hlcGuard`)**：16 KiB UTF-8 安全分片与乱序重组、`MAX_CLOCK_SKEW_MS` HLC 未来偏移拦截、IndexedDB + HTTP 防抖持久化控制器。
+- **双栈混合信令 (`SignalingChannel`)**：支持公网 MQTT Failover（EMQX / HiveMQ / Mosquitto）与局域网 WebSocket（`/ws/signal/{room}`）双发、PBKDF2 衍生 HMAC 主题哈希（Wire Protocol v2 `deriveSignalingTopicHash`）、全载荷 fail-closed HMAC-SHA256 验签、`NonceLruCache` 防重放及保留任期信标（`epoch_beacon`）。
+- **主备选举与 Epoch Fencing (`hostElection` / `epochStore`)**：基于确定性 UTF-16 码点序 `compareHostAuthority` 的全序主机仲裁、`MAX_VALID_HOST_EPOCH` 纪元上下界围栏、防低纪元元数据覆写、跨设备接管任期递增与 `HOST_LEAVING` 优雅退场。
+- **ECDH + SAS 信任门禁与虚拟隧道 (`sasManager` / `virtualDataChannel`)**：P-256 ECDH 密钥交换、严格本地确认的 SAS 指纹队列门禁（禁止远端 `sas_verified` 自批准与 `sas_challenge` 指纹篡改）、带方向标签（`c2h`/`h2c`）与 IV/序号滑动窗口防重放的 AES-256-GCM 虚拟 DataChannel 兜底与无感热切回。
+- **ICE 优先级优化与自适应心跳 (`iceCandidateOptimizer` / `connectivity` / `clientHeartbeat`)**：IPv6/直连优先、代理出口降权、对称 NAT 端口预测、分段 TURN 升级及防重入、唯一时间戳的 RTT 自适应心跳恢复。
+- **TinyBase CRDT 同步与安全护栏 (`crdtStore` / `crdtChunker` / `hlcGuard`)**：16 KiB UTF-8 真实字节安全分片与按 `peerScope` 隔离的乱序重组、`MAX_CLOCK_SKEW_MS` HLC 未来偏移拦截、IndexedDB + HTTP 防抖持久化控制器。
 - **Ports & Adapters 宿主解耦 (`SyncHostAdapters` / `SyncNamespaceConfig` / `useSyncRoomRuntime`)**：通过配置命名空间和宿主适配器即可嵌入任意 Web / 桌面 / Node 测试环境。
 
 ## 安装
@@ -79,5 +79,5 @@ npm publish --access public
 
 ### 方式二：GitHub Actions CI 自动发版（支持 npm OIDC Trusted Publishing 或 `NPM_TOKEN`）
 
-仓库已包含 [`.github/workflows/publish.yml`](.github/workflows/publish.yml)：推送 `v*` 标签（例如 `git tag v0.1.0 && git push --tags`）或在 Actions 页面手动触发时，会自动执行 `npm run type-check`、`npm test`、`npm run build` 并发布到 npm Registry。
+仓库已包含 [`.github/workflows/publish.yml`](.github/workflows/publish.yml)：推送 `v*` 标签（例如 `git tag v0.2.0 && git push --tags`）或在 Actions 页面手动触发时，会自动执行 `npm run type-check`、`npm test`、`npm run build` 并发布到 npm Registry。
 

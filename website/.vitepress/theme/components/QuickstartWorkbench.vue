@@ -452,8 +452,8 @@ onBeforeUnmount(() => {
   flex-wrap: wrap;
   padding: 6px 10px 6px 14px;
   border-radius: 999px;
-  background: rgba(3, 4, 7, 0.92);
-  border: 1px solid rgba(251, 191, 36, 0.3);
+  background: var(--pm-code-bg);
+  border: 1px solid var(--pm-code-border);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
 
@@ -461,13 +461,13 @@ onBeforeUnmount(() => {
   font-family: var(--vp-font-family-mono);
   font-size: 0.84rem;
   font-weight: 700;
-  color: var(--pm-gold);
+  color: #c86fff;
 }
 
 .pm-install-pill code {
   font-family: var(--vp-font-family-mono);
   font-size: 0.84rem;
-  color: var(--pm-cyan-bright);
+  color: #e9e4ff;
 }
 
 .pm-tablist {
@@ -476,7 +476,7 @@ onBeforeUnmount(() => {
   flex-wrap: nowrap;
   overflow-x: auto;
   gap: 6px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  border-bottom: 1px solid var(--pm-border);
   scroll-snap-type: inline proximity;
   padding-bottom: 4px;
 }
@@ -499,7 +499,7 @@ onBeforeUnmount(() => {
 
 .pm-tab:hover {
   color: var(--pm-text-strong);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--pm-gold-soft);
 }
 
 .pm-tab[aria-selected='true'] {
@@ -512,8 +512,8 @@ onBeforeUnmount(() => {
   left: 0;
   height: 2px;
   border-radius: 999px;
-  background: linear-gradient(90deg, var(--pm-gold), var(--pm-cyan));
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.65);
+  background: var(--nexa-grad-a);
+  box-shadow: 0 0 10px rgba(28, 78, 255, 0.4);
   pointer-events: none;
   transition:
     transform 0.3s ease-out,
@@ -548,9 +548,9 @@ onBeforeUnmount(() => {
 }
 
 .pm-code-frame {
-  border-radius: 14px;
+  border-radius: 16px;
   overflow: hidden;
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  border: 1px solid var(--pm-code-border);
   background: var(--pm-code-bg);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
@@ -560,8 +560,8 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   padding: 9px 14px;
-  background: rgba(255, 255, 255, 0.025);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--pm-code-chrome-bg);
+  border-bottom: 1px solid var(--pm-code-border);
 }
 
 .pm-code-dots {
@@ -589,7 +589,7 @@ onBeforeUnmount(() => {
   font-family: var(--vp-font-family-mono);
   font-size: 0.76rem;
   font-weight: 600;
-  color: var(--pm-text-muted);
+  color: #aba0cf;
   margin-right: auto;
 }
 

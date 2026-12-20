@@ -355,7 +355,7 @@ describe('WebRTC VirtualDataChannel Fallback Hardening', () => {
 
     const ctx: any = {
       peerMgr,
-      sas: { clientSharedAesKey: mockAesKey, clientSecurityFingerprint: '1111-2222' },
+      sas: { clientSasState: 'VERIFIED', clientSharedAesKey: mockAesKey, clientSecurityFingerprint: '1111-2222' },
       getSignaling: () => mockSignaling,
       getLocalEcdhPubHex: () => '041122',
       getLocalDeviceId: () => 'dev-1',
@@ -461,7 +461,7 @@ describe('WebRTC VirtualDataChannel Fallback Hardening', () => {
 
     const ctx: any = {
       peerMgr,
-      sas: { clientSharedAesKey: mockAesKey, clientSecurityFingerprint: '1111-2222' },
+      sas: { clientSasState: 'VERIFIED', clientSharedAesKey: mockAesKey, clientSecurityFingerprint: '1111-2222' },
       getSignaling: () => mockSignaling,
       getLocalEcdhPubHex: () => '041122',
       getLocalDeviceId: () => 'dev-1',
@@ -525,7 +525,7 @@ describe('WebRTC VirtualDataChannel Fallback Hardening', () => {
         markVirtualChannelActive: vi.fn(),
         unmarkVirtualChannelActive: vi.fn()
       },
-      sas: { clientSharedAesKey: mockAesKey, clientSecurityFingerprint: '1111-2222' },
+      sas: { clientSasState: 'VERIFIED', clientSharedAesKey: mockAesKey, clientSecurityFingerprint: '1111-2222' },
       getSignaling: () => mockSignaling,
       getLocalEcdhPubHex: () => '041122',
       getLocalDeviceId: () => 'dev-1',
@@ -701,7 +701,7 @@ describe('WebRTC VirtualDataChannel Fallback Hardening', () => {
     const transportSpy = vi.fn()
     const ctx: any = {
       peerMgr,
-      sas: { clientSharedAesKey: mockAesKey, clientSecurityFingerprint: '1111-2222' },
+      sas: { clientSasState: 'VERIFIED', clientSharedAesKey: mockAesKey, clientSecurityFingerprint: '1111-2222' },
       getSignaling: () => mockSignaling,
       getLocalEcdhPubHex: () => '041122',
       getLocalDeviceId: () => 'dev-1',
@@ -895,7 +895,8 @@ describe('WebRTC VirtualDataChannel Fallback Hardening', () => {
     const bgPc = createMockPeer({ connectionState: 'new', signalingState: 'stable' })
     const createdConfigs: any[] = []
     let idx = 0
-    const pcPool = [probePc, turnSymPc, bgPc]
+    // With R7 fixed, the rejected silentUpgradeProbe allocates no PC, so only turnSymPc and bgPc are consumed.
+    const pcPool = [turnSymPc, bgPc]
     global.RTCPeerConnection = vi.fn().mockImplementation((cfg: any) => {
       createdConfigs.push(cfg)
       return pcPool[idx++] || createMockPeer({ config: cfg })
@@ -986,7 +987,9 @@ describe('WebRTC VirtualDataChannel Fallback Hardening', () => {
       primaryTurnOnly: true
     })
     await waitUntil(() => clients.has('client-turn-sym'))
-    const turnServersConfigured = (createdConfigs[1].iceServers || []).filter((s: any) => String(s.urls).startsWith('turn'))
+    // With R7 fixed, the earlier rejected silentUpgradeProbe allocated no PC, so this is createdConfigs[0].
+    expect(createdConfigs).toHaveLength(1)
+    const turnServersConfigured = (createdConfigs[0].iceServers || []).filter((s: any) => String(s.urls).startsWith('turn'))
     expect(turnServersConfigured).toHaveLength(1)
     expect(turnServersConfigured[0].urls).toBe(TURN_SERVERS[0]!.urls)
 

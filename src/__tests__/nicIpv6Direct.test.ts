@@ -1161,9 +1161,13 @@ describe('Parallel Dual-Stack ICE & Non-Locking Hole Punching Architecture', () 
       expect(classifyCandidatePair('host', 'host', '240e:398::1', '2408:8207::2')).toBe('ipv6_p2p')
       expect(classifyCandidatePair('srflx', 'host', '240e:398::1', '192.168.1.1')).toBe('ipv6_p2p')
   
-      // LAN Direct
+      // LAN Direct (host<->host as well as private-IPv4 prflx<->host while excluding TUN virtual IPs)
       expect(classifyCandidatePair('host', 'host', '192.168.1.100', '192.168.1.101')).toBe('lan_p2p')
       expect(classifyCandidatePair('host', 'host', '10.0.0.2', '10.0.0.3')).toBe('lan_p2p')
+      expect(classifyCandidatePair('prflx', 'host', '192.168.1.9', '192.168.1.6')).toBe('lan_p2p')
+      expect(classifyCandidatePair('host', 'prflx', '192.168.1.6', '192.168.1.9')).toBe('lan_p2p')
+      expect(classifyCandidatePair('prflx', 'host', '172.19.0.1', '192.168.1.6')).toBe('nat_p2p')
+      expect(classifyCandidatePair('prflx', 'srflx', '223.104.40.69', '216.195.192.87')).toBe('nat_p2p')
   
       // NAT hole punched
       expect(classifyCandidatePair('srflx', 'srflx', '114.114.114.114', '223.5.5.5')).toBe('nat_p2p')

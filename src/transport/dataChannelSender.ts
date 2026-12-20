@@ -34,6 +34,13 @@ interface QueueTask {
   reject: (err: any) => void
 }
 
+const utf8Encoder = new TextEncoder()
+
+/** Measure exact UTF-8 wire byte length so multi-byte CJK/emoji payloads cannot bypass MAX_PAYLOAD_SIZE. */
+function measureUtf8Bytes(str: string): number {
+  return utf8Encoder.encode(str).byteLength
+}
+
 export class DataChannelSender {
   private highQueue: QueueTask[] = []
   private queue: QueueTask[] = []
@@ -71,10 +78,11 @@ export class DataChannelSender {
     if (this.dc.readyState === 'closed' || this.dc.readyState === 'closing') {
       return Promise.reject(new Error(`DataChannel is not open (state: ${this.dc.readyState})`))
     }
-    if (payload.length > this.MAX_PAYLOAD_SIZE) {
+    const byteLength = measureUtf8Bytes(payload)
+    if (byteLength > this.MAX_PAYLOAD_SIZE) {
       return Promise.reject(
         new Error(
-          `Payload size ${payload.length} bytes exceeds MAX_PAYLOAD_SIZE (${this.MAX_PAYLOAD_SIZE} bytes). Message must be chunked at application layer.`
+          `Payload size ${byteLength} bytes exceeds MAX_PAYLOAD_SIZE (${this.MAX_PAYLOAD_SIZE} bytes). Message must be chunked at application layer.`
         )
       )
     }
@@ -188,24 +196,25 @@ export class DataChannelSender {
       throw new Error(`DataChannel is not open (state: ${this.dc.readyState})`)
     }
 
-    if (payload.length > this.MAX_PAYLOAD_SIZE) {
+    const byteLength = measureUtf8Bytes(payload)
+    if (byteLength > this.MAX_PAYLOAD_SIZE) {
       throw new Error(
-        `Payload size ${payload.length} bytes exceeds MAX_PAYLOAD_SIZE (${this.MAX_PAYLOAD_SIZE} bytes). Message must be chunked at application layer.`
+        `Payload size ${byteLength} bytes exceeds MAX_PAYLOAD_SIZE (${this.MAX_PAYLOAD_SIZE} bytes). Message must be chunked at application layer.`
       )
     }
 
-    const isSmallHighPriority = priority === 'high' && payload.length <= 4096
+    const isSmallHighPriority = priority === 'high' && byteLength <= 4096
     const controlCeiling = this.BUFFER_HIGH_WATERMARK * 2 // 64 KiB
 
     const needsWait = (): boolean => {
       const buffered = this.dc.bufferedAmount
       if (isSmallHighPriority) {
-        return buffered + payload.length > controlCeiling
+        return buffered + byteLength > controlCeiling
       }
       return (
         buffered > this.BUFFER_HIGH_WATERMARK ||
         (buffered > this.BUFFER_LOW_WATERMARK &&
-          buffered + payload.length > this.BUFFER_HIGH_WATERMARK)
+          buffered + byteLength > this.BUFFER_HIGH_WATERMARK)
       )
     }
 

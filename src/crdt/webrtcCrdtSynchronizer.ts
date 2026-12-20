@@ -3,6 +3,7 @@ import { createCustomSynchronizer, type Message, type Receive, type Synchronizer
 import type { CrdtPullContext, WebRtcCrdtSyncChunk, WebRtcCrdtSyncMsg } from '../sync/protocol'
 import { getSyncHostAdapters } from '../sync/adapters'
 import { MAX_CLOCK_SKEW_MS } from '../clock'
+import { isPlaceholderEventId } from '../webrtc/epochStore'
 import { createCrdtChunkReassembler, encodeCrdtSyncFrames } from './crdtChunker'
 import { scanSyncMessageBody, type HlcScanResult } from './hlcGuard'
 
@@ -245,11 +246,31 @@ export function createWebRtcCrdtSynchronizerHub(opts: WebRtcCrdtHubOptions): Web
 
   function handleIncomingMessage(senderPeerId: string, msg: WebRtcCrdtSyncMsg | WebRtcCrdtSyncChunk): void {
     if (destroyed || !msg || !senderPeerId) return
-    if (msg.eventId && eventId && msg.eventId !== eventId) return
+    if (msg.eventId && eventId && msg.eventId !== eventId) {
+      // 原因：从机通过邀请码冷启动加入时，收到 EVENT_METADATA 并迁移至真实 UUID 前本地 eventId 仍处于占位符 (evt-/ext_)；
+      // 此时主机推送的首批 CRDT 帧已经带有真实 UUID。只要双方 authCode (邀请码) 一致且有一侧仍是占位符，
+      // 就必须放行并送入同步器，否则首批状态会被静默丢弃并白白延迟一个 12 秒请求超时周期。
+      const localCode = getAuthCode?.()?.trim().toUpperCase()
+      const msgCode = msg.authCode?.trim().toUpperCase()
+      const allowPlaceholderMatch =
+        Boolean(localCode && msgCode && localCode === msgCode) &&
+        (isPlaceholderEventId(eventId) || isPlaceholderEventId(msg.eventId))
+      if (!allowPlaceholderMatch) return
+    }
 
     if (msg.type === 'CRDT_SYNC_CHUNK') {
-      const assembled = reassembler.pushChunk(msg)
+      const assembled = reassembler.pushChunk(msg, senderPeerId)
       if (assembled) {
+        // Re-verify assembled payload eventId because outer chunk headers can spoof the room/event ID.
+        if (assembled.type !== 'CRDT_SYNC_MSG') return
+        if (assembled.eventId && eventId && assembled.eventId !== eventId) {
+          const localCode = getAuthCode?.()?.trim().toUpperCase()
+          const msgCode = assembled.authCode?.trim().toUpperCase()
+          const allowPlaceholderMatch =
+            Boolean(localCode && msgCode && localCode === msgCode) &&
+            (isPlaceholderEventId(eventId) || isPlaceholderEventId(assembled.eventId))
+          if (!allowPlaceholderMatch) return
+        }
         deliverDecodedMessage(senderPeerId, assembled)
       }
       return

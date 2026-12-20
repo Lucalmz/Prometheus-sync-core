@@ -8,10 +8,15 @@ const log = createLogger('WebRTC:VirtualDC')
 export interface VirtualDataChannelOptions {
   label?: string
   sessionId: string
+  /** Directional tag ('c2h' on Client, 'h2c' on Host) to reject reflected ciphertexts. */
+  direction?: 'c2h' | 'h2c'
   getSignaling: () => SignalingChannel | null
   getSharedAesKey: () => CryptoKey | null
   getTargetPeerId: () => string | undefined
 }
+
+const MAX_SEEN_IVS = 2048
+const REPLAY_SEQ_WINDOW = 128
 
 /**
  * 基于 ECDH AES-256-GCM 端到端加密的虚拟 DataChannel：
@@ -36,6 +41,10 @@ export class VirtualDataChannel {
 
   private listeners = new Map<string, Set<EventListener>>()
   private sendChain: Promise<void> = Promise.resolve()
+  private txSeq = 0
+  private maxRxSeq = 0
+  private recentRxSeqs = new Set<number>()
+  private seenIvs = new Set<string>()
 
   constructor(private options: VirtualDataChannelOptions) {
     this.label = options.label || getSyncNamespaceConfig().dataChannelLabel
@@ -113,11 +122,14 @@ export class VirtualDataChannel {
       if (!signaling || !aesKey) {
         throw new Error('Cannot send over VirtualDataChannel: signaling or ECDH AES key missing')
       }
+      const seq = ++this.txSeq
       const encrypted = await encryptSignalingData(
         aesKey,
         JSON.stringify({
           vdc: 'data',
           sessionId: this.sessionId,
+          seq,
+          ...(this.options.direction ? { dir: this.options.direction } : {}),
           payload: data
         })
       )
@@ -170,6 +182,59 @@ export class VirtualDataChannel {
       this.onerror?.call(this as unknown as RTCDataChannel, ev)
       this.dispatchEvent('error', ev)
     })
+  }
+
+  /**
+   * Anti-replay and anti-reflection gate for decrypted virtual channel frames.
+   * Accepts optional seq/dir for backward compatibility with legacy frames while always enforcing IV uniqueness.
+   */
+  public validateIncomingFrame(frame: {
+    iv?: string
+    seq?: number
+    dir?: string
+    sessionId: string
+  }): boolean {
+    if (frame.sessionId !== this.sessionId) {
+      return false
+    }
+    if (this.options.direction && frame.dir && frame.dir === this.options.direction) {
+      return false
+    }
+    if (frame.iv) {
+      if (this.seenIvs.has(frame.iv)) {
+        return false
+      }
+    }
+    if (typeof frame.seq === 'number') {
+      if (!Number.isSafeInteger(frame.seq) || frame.seq <= 0) {
+        return false
+      }
+      if (frame.seq <= this.maxRxSeq) {
+        if (this.maxRxSeq - frame.seq >= REPLAY_SEQ_WINDOW || this.recentRxSeqs.has(frame.seq)) {
+          return false
+        }
+      }
+    }
+    if (frame.iv) {
+      if (this.seenIvs.size >= MAX_SEEN_IVS) {
+        const oldest = this.seenIvs.values().next().value
+        if (oldest !== undefined) this.seenIvs.delete(oldest)
+      }
+      this.seenIvs.add(frame.iv)
+    }
+    if (typeof frame.seq === 'number') {
+      if (frame.seq > this.maxRxSeq) {
+        this.maxRxSeq = frame.seq
+        // Prune sequence numbers outside the sliding window to keep memory bounded.
+        for (const s of Array.from(this.recentRxSeqs)) {
+          if (this.maxRxSeq - s >= REPLAY_SEQ_WINDOW) {
+            this.recentRxSeqs.delete(s)
+          }
+        }
+      }
+      this.recentRxSeqs.add(frame.seq)
+    }
+    return true
   }
 
   public receiveDecryptedPayload(payload: string): void {
@@ -238,7 +303,14 @@ export class VirtualDataChannel {
 export async function tryDecryptVirtualFrame(
   aesKey: CryptoKey | null | undefined,
   encryptedPayload: { ciphertext: string; iv: string } | undefined
-): Promise<{ vdc: 'open' | 'data'; sessionId: string; payload?: string } | null> {
+): Promise<{
+  vdc: 'open' | 'data'
+  sessionId: string
+  payload?: string
+  seq?: number
+  dir?: 'c2h' | 'h2c'
+  iv: string
+} | null> {
   if (!aesKey || !encryptedPayload || !encryptedPayload.ciphertext || !encryptedPayload.iv) {
     return null
   }
@@ -246,7 +318,7 @@ export async function tryDecryptVirtualFrame(
     const raw = await decryptSignalingData(aesKey, encryptedPayload)
     const parsed = JSON.parse(raw)
     if (parsed && (parsed.vdc === 'open' || parsed.vdc === 'data') && typeof parsed.sessionId === 'string') {
-      return parsed
+      return { ...parsed, iv: encryptedPayload.iv }
     }
   } catch {}
   return null

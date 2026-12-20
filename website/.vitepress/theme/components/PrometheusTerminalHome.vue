@@ -60,8 +60,8 @@ const features = computed(() =>
         {
           index: '01',
           widget: 'signaling' as const,
-          title: '双栈混合信令',
-          body: '公网 MQTT 故障切换与局域网 WebSocket 并行双发，PBKDF2 + HMAC-SHA256 签名，配合 Nonce LRU 防重放。'
+          title: '双栈混合信令 (v2)',
+          body: '公网 MQTT 故障切换与局域网 WebSocket 双发，PBKDF2-HMAC 派生主题哈希（topic-v2），fail-closed 验签配合 Nonce LRU 防重放。'
         },
         {
           index: '02',
@@ -79,13 +79,13 @@ const features = computed(() =>
           index: '04',
           widget: 'sas' as const,
           title: 'ECDH + SAS 信任门禁',
-          body: 'P-256 密钥交换配人工核验指纹队列。未确认的对端全程隔离，直到你点头放行。'
+          body: 'P-256 密钥交换配严格本地 SAS 确认队列，禁止远端自批准与指纹篡改。未核验对端全程隔离。'
         },
         {
           index: '05',
           widget: 'tunnel' as const,
           title: '虚拟隧道自动兜底',
-          body: '严格 Wi-Fi 拦截 UDP 且无 TURN 时，流量自动切入 AES-256-GCM 隧道，直连恢复后静默热切回。'
+          body: '无 TURN 且 UDP 受限时自动切入 AES-256-GCM 隧道（带方向标签与 IV/序号防重放），直连恢复后静默热切回。'
         },
         {
           index: '06',
@@ -98,8 +98,8 @@ const features = computed(() =>
         {
           index: '01',
           widget: 'signaling' as const,
-          title: 'Dual-stack signaling',
-          body: 'Public MQTT failover and LAN WebSocket fire together, signed with PBKDF2 + HMAC-SHA256 and guarded by a nonce LRU.'
+          title: 'Dual-stack signaling (v2)',
+          body: 'Public MQTT failover and LAN WebSocket fire together using PBKDF2-HMAC topic-v2 hashes, fail-closed HMAC checks, and a nonce LRU.'
         },
         {
           index: '02',
@@ -117,13 +117,13 @@ const features = computed(() =>
           index: '04',
           widget: 'sas' as const,
           title: 'ECDH + SAS trust gate',
-          body: 'P-256 key exchange with a human-readable fingerprint queue. Unverified peers stay quarantined until you confirm.'
+          body: 'P-256 key exchange with strict local-only SAS confirmation. Remote self-approval and fingerprint spoofing are blocked.'
         },
         {
           index: '05',
           widget: 'tunnel' as const,
           title: 'Virtual tunnel fallback',
-          body: 'When strict Wi-Fi blocks UDP without TURN, traffic drops into an AES-256-GCM tunnel and cuts back silently when P2P returns.'
+          body: 'When strict Wi-Fi blocks UDP without TURN, traffic drops into an anti-replay, direction-tagged AES-256-GCM tunnel and cuts back silently.'
         },
         {
           index: '06',
@@ -138,9 +138,14 @@ const changelog = computed(() =>
   isZh.value
     ? [
         {
+          tag: 'v0.2.0',
+          text: '全面底层安全加固（R1–R17）、Wire Protocol v2 PBKDF2-HMAC 主题哈希升级，23 组 / 260 项内核测试全绿。',
+          time: '当前'
+        },
+        {
           tag: 'v0.1.1',
           text: '接入 npm OIDC 可信发布并附带独立 API.md 接口文档。',
-          time: '当前'
+          time: '历史'
         },
         {
           tag: 'v0.1.0',
@@ -165,9 +170,14 @@ const changelog = computed(() =>
       ]
     : [
         {
+          tag: 'v0.2.0',
+          text: 'Kernel security hardening (R1–R17), Wire Protocol v2 PBKDF2-HMAC topic derivation, and 23 suites / 260 passing tests.',
+          time: 'now'
+        },
+        {
           tag: 'v0.1.1',
           text: 'OIDC trusted publishing on npm and standalone API.md reference.',
-          time: 'now'
+          time: 'prev'
         },
         {
           tag: 'v0.1.0',
@@ -299,7 +309,7 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
         <div class="prom-hero-left">
           <div class="prom-status-badge">
             <span class="prom-status-sq" aria-hidden="true"></span>
-            <span>{{ isZh ? 'V0.1.1 — 已发布 NPM · MIT 开源' : 'V0.1.1 — ON NPM · MIT LICENSED' }}</span>
+            <span>{{ isZh ? 'V0.2.0 — 已发布 NPM · MIT 开源' : 'V0.2.0 — ON NPM · MIT LICENSED' }}</span>
           </div>
 
           <h1 class="prom-hero-h1">
@@ -502,7 +512,7 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
       </nav>
 
       <div class="prom-footer-copy">
-        {{ isZh ? 'prometheus-sync v0.1.1 — MIT 开源协议' : 'prometheus-sync v0.1.1 — MIT licensed' }}
+        {{ isZh ? 'prometheus-sync v0.2.0 — MIT 开源协议' : 'prometheus-sync v0.2.0 — MIT licensed' }}
       </div>
     </footer>
   </div>

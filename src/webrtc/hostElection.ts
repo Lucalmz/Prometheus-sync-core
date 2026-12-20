@@ -9,11 +9,25 @@ import {
   getEpochWitnessRecord,
   getHighestSeenEpoch,
   saveEpochWitnessRecord,
+  MAX_VALID_HOST_EPOCH,
   type EventEpochWitnessRecord
 } from './epochStore'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('WebRTC:Election')
+
+function isValidIncomingEpoch(value: unknown): value is number {
+  return (
+    typeof value === 'number' &&
+    Number.isSafeInteger(value) &&
+    value >= 1 &&
+    value <= MAX_VALID_HOST_EPOCH
+  )
+}
+
+function compareCodePoint(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0
+}
 
 /**
  * 确定性全序主机权威比较器 (Deterministic Total-Order Host Authority Comparator)
@@ -34,13 +48,13 @@ export function compareHostAuthority(
   if (epochA !== epochB) {
     return epochA - epochB
   }
-  // 2. 仲裁第一平局项：SessionId 字典序 (更小更早创设的先占会话权威更高)
-  const sessionCmp = sessionIdB.localeCompare(sessionIdA)
+  // 2. 仲裁第一平局项：确定性 UTF-16 码点序（避免 localeCompare 因系统语言区域不同造成脑裂）
+  const sessionCmp = compareCodePoint(sessionIdB, sessionIdA)
   if (sessionCmp !== 0) {
     return sessionCmp
   }
-  // 3. 仲裁第二平局项：设备 ID 字典序
-  return deviceIdB.localeCompare(deviceIdA)
+  // 3. 仲裁第二平局项：设备 ID 确定性码点序
+  return compareCodePoint(deviceIdB, deviceIdA)
 }
 
 export interface HostElectionControllerDeps {
@@ -93,6 +107,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
   let hostHeartbeatTimer: any = null
   let standbyWatchdogTimer: any = null
   let lastActiveHostHeartbeat = 0
+  let standbyHostLeftNotified = false
   let activeHostSessionId = ''
   let activeHostDeviceId = ''
 
@@ -100,7 +115,8 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
   let priorStoredHostDeviceId = ''
   let maxDiscoveredEpoch = 0
   let discoveredDifferentHostDevice = false
-  let collectedWitnessPts: number[] = []
+  // Deduplicate witness timestamps by peer/device identity so one peer cannot send duplicates to defeat median outlier filtering.
+  const collectedWitnessPts = new Map<string, number>()
 
   function currentInviteCode(): string {
     return (deps.getCurrentInviteCode() || '').trim().toUpperCase()
@@ -242,15 +258,21 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
 
   function startStandbyWatchdog() {
     lastActiveHostHeartbeat = Date.now()
+    standbyHostLeftNotified = false
     if (!standbyWatchdogTimer) {
-      const timeoutMs = (globalThis as any).__TEST_WATCHDOG_TIMEOUT_MS__ ?? 5000
+      // 原因：Host 每 3000ms 发送一次心跳，旧版 5000ms 阈值只容忍不到 2 秒的单次网络/节流抖动；
+      // 放宽至 7500ms（2.5 倍心跳周期）同时对 onActiveHostLeft 做单次边沿触发去抖，防止每隔 2000ms 重复广播失联事件。
+      const timeoutMs = (globalThis as any).__TEST_WATCHDOG_TIMEOUT_MS__ ?? 7500
       const checkIntervalMs = (globalThis as any).__TEST_WATCHDOG_INTERVAL_MS__ ?? 2000
       standbyWatchdogTimer = setInterval(() => {
         if (isStandbyHostMode && lastActiveHostHeartbeat > 0 && Date.now() - lastActiveHostHeartbeat > timeoutMs) {
-          log.warn(`[Standby Watchdog] Active host heartbeat missing for >${timeoutMs}ms, notifying active host left`)
-          deps.peerMgr.resetTransportInfo()
-          deps.setStatus('degraded')
-          deps.callbacks.onActiveHostLeft?.()
+          if (!standbyHostLeftNotified) {
+            standbyHostLeftNotified = true
+            log.warn(`[Standby Watchdog] Active host heartbeat missing for >${timeoutMs}ms, notifying active host left`)
+            deps.peerMgr.resetTransportInfo()
+            deps.setStatus('degraded')
+            deps.callbacks.onActiveHostLeft?.()
+          }
         }
       }, checkIntervalMs)
     }
@@ -262,6 +284,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
       standbyWatchdogTimer = null
     }
     lastActiveHostHeartbeat = 0
+    standbyHostLeftNotified = false
   }
 
   function clearProbeTimer() {
@@ -498,7 +521,8 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
       // 0b. Handle EPOCH_WITNESS
       if (data.type === 'epoch_witness') {
         if (data.sender === signaling?.clientId) return
-        const incomingEpoch = Number(data.highestEpoch ?? data.hostEpoch ?? 0) || 0
+        const rawIncomingEpoch = data.highestEpoch ?? data.hostEpoch
+        const incomingEpoch = isValidIncomingEpoch(Number(rawIncomingEpoch)) ? Number(rawIncomingEpoch) : 0
         const code = currentInviteCode()
         if (code && incomingEpoch > 0) {
           const witnessExtra = extractRoomExtraMetadata(data)
@@ -524,7 +548,8 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
         }
         const maxPt = Number(data.maxKnownHlcPt ?? 0)
         if (Number.isFinite(maxPt) && maxPt > 0) {
-          collectedWitnessPts.push(maxPt)
+          const witnessId = String(data.deviceId || data.sender || 'anonymous')
+          collectedWitnessPts.set(witnessId, maxPt)
         }
 
         if (
@@ -610,13 +635,17 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
               return
             }
           }
-          // Fencing check even during probe: if a zombie host speaks with epoch strictly lower than known epoch, reject and supersede it!
+          // Fencing check even during probe: reject invalid/out-of-range epochs, and fence missing/lower epochs when room is above epoch 1.
           const hasProbeIncomingEpoch = data.hostEpoch !== undefined && data.hostEpoch !== null
           const incomingEpoch = hasProbeIncomingEpoch ? Number(data.hostEpoch) : 0
           const highestKnown = effectiveHighestSeenEpoch()
-          if (hasProbeIncomingEpoch && incomingEpoch > 0 && incomingEpoch < highestKnown) {
+          if (hasProbeIncomingEpoch && !isValidIncomingEpoch(incomingEpoch)) {
+            log.warn(`[Fencing] Dropped invalid hostEpoch='${String(data.hostEpoch)}' during probe from ${data.sender}`)
+            return
+          }
+          if ((!hasProbeIncomingEpoch && highestKnown > 1) || (hasProbeIncomingEpoch && incomingEpoch < highestKnown)) {
             log.warn(
-              `Fenced stale host during probe (incoming epoch=${incomingEpoch} < known=${highestKnown}, sender=${data.hostSessionId})`
+              `Fenced stale host during probe (incoming epoch=${hasProbeIncomingEpoch ? incomingEpoch : 'missing'} < known=${highestKnown}, sender=${data.hostSessionId})`
             )
             sendSupersededNotice(data.sender, highestKnown)
             return
@@ -638,7 +667,13 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
 
       if (data.type === 'host_heartbeat' || data.type === 'host_hello') {
         const hasIncomingEpoch = data.hostEpoch !== undefined && data.hostEpoch !== null
-        const incomingEpoch = hasIncomingEpoch ? Number(data.hostEpoch) : localEpoch
+        const parsedEpoch = hasIncomingEpoch ? Number(data.hostEpoch) : 1
+        if (hasIncomingEpoch && !isValidIncomingEpoch(parsedEpoch)) {
+          log.warn(`[Fencing] Dropped ${data.type} with invalid hostEpoch='${String(data.hostEpoch)}' from ${data.sender}`)
+          return
+        }
+        // Default omitted legacy hostEpoch to 1 (never localEpoch) so epoch >= 2 hosts fence legacy packets while preserving epoch-1 tie-break tests.
+        const incomingEpoch = hasIncomingEpoch ? parsedEpoch : 1
         const incomingDeviceId = String(data.deviceId ?? '')
         const incomingSessionId = String(data.hostSessionId ?? '')
 
@@ -664,6 +699,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
               })
             }
             lastActiveHostHeartbeat = Date.now()
+            standbyHostLeftNotified = false
             if (data.type === 'host_hello') {
               await deps.clientSession.handleClientSignalingMessage(data)
             }
@@ -730,7 +766,11 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
           return
         }
         const hasIncomingEpoch = data.hostEpoch !== undefined && data.hostEpoch !== null
-        const incomingEpoch = Number(data.hostEpoch ?? 0)
+        const incomingEpoch = hasIncomingEpoch ? Number(data.hostEpoch) : 0
+        if (hasIncomingEpoch && !isValidIncomingEpoch(incomingEpoch)) {
+          log.warn(`[Fencing] Dropped host_takeover with invalid hostEpoch='${String(data.hostEpoch)}' from ${data.sender}`)
+          return
+        }
         const incomingDeviceId = String(data.deviceId ?? '')
         const incomingSessionId = String(data.newHostSessionId ?? '')
 
@@ -744,7 +784,8 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
             incomingSessionId
           )
 
-          const incomingWins = !hasIncomingEpoch || cmp < 0
+          // Legacy compat: allow omitted hostEpoch takeover ONLY at epoch <= 1; epoch >= 2 strictly fences unepoched takeovers.
+          const incomingWins = (!hasIncomingEpoch && localEpoch <= 1) || (hasIncomingEpoch && cmp < 0)
 
           if (incomingWins) {
             log.info(
@@ -782,6 +823,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
             })
           }
           lastActiveHostHeartbeat = Date.now()
+          standbyHostLeftNotified = false
         }
         return
       }
@@ -858,8 +900,8 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
           promotedEpoch = priorMax
         }
 
-        if (collectedWitnessPts.length > 0) {
-          deps.onHostClockAlignWithWitnesses?.(collectedWitnessPts)
+        if (collectedWitnessPts.size > 0) {
+          deps.onHostClockAlignWithWitnesses?.(Array.from(collectedWitnessPts.values()))
         }
 
         setLocalEpoch(promotedEpoch, {
@@ -893,7 +935,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
     isProbing = true
     maxDiscoveredEpoch = 0
     discoveredDifferentHostDevice = false
-    collectedWitnessPts = []
+    collectedWitnessPts.clear()
     const code = currentInviteCode()
     const stored = code ? getEpochWitnessRecord(code) : null
     priorStoredHostDeviceId = stored?.activeHostDeviceId || ''

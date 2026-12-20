@@ -20,10 +20,13 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
   let reconnectCooldownTimer: ReturnType<typeof setTimeout> | null = null
   let lastTriggerTime = 0
   let lastResumeTime = 0
+  let lastZombieProbeTime = 0
   let connectingEnteredAt = 0
   let lastObservedStatus: ConnectionStatus | null = null
   const THROTTLE_MS = 1200
   const RESUME_DEBOUNCE_MS = 500
+  /** 僵尸连接主动 ping 探活冷却窗口：防止短时间内多次唤醒/切页连续重复探活 */
+  const ZOMBIE_PROBE_COOLDOWN_MS = 10_000
 
   const trackStatusTransition = (): ConnectionStatus => {
     const cur = options.getStatus()
@@ -43,6 +46,7 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
     Boolean((globalThis as any).__vitest_worker__)
 
   const safeReconnect = async (reason: string) => {
+    if (disposed) return
     const now = Date.now()
     if (isReconnecting || now - lastTriggerTime < THROTTLE_MS) {
       log.info(`Suppressing duplicate reconnect trigger (${reason}) within debounce window`)
@@ -93,6 +97,7 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
     }
     log.info('Device network came online, probing public connectivity...')
     const canReachPublic = await probePublicConnectivity(2500)
+    if (disposed) return
     if (canReachPublic) {
       log.info('Public connectivity confirmed, reconnecting immediately with fresh signaling.')
       await safeReconnect('network-online')
@@ -101,7 +106,7 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
     }
   }
 
-  const handleResume = async () => {
+  const handleResume = async (source: 'visibility' | 'pageshow' | 'focus' = 'visibility') => {
     if (disposed) return
     if (typeof document !== 'undefined' && document.visibilityState !== 'visible') {
       return
@@ -116,7 +121,7 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
       return
     }
     const status = trackStatusTransition()
-    log.info(`App resumed (document visible), current status: ${status}`)
+    log.info(`App resumed (document visible, source=${source}), current status: ${status}`)
 
     // 核心守卫：Host 模式下只要不是彻底离线 (offline / long_offline)，无论处于 waiting、connected、connecting 还是 unstable，
     // 均严禁执行从机维度的 pingPeer 探测或重置房间！
@@ -164,13 +169,29 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
     }
 
     // 2. 防御移动端息屏“僵尸连接（Zombie Connection）”
-    // 手机息屏切后台唤醒时，底层 TCP/SCTP 套接字常被 OS 静默冻结，但 status 仍停留在 'connected'
+    // 手机息屏切后台唤醒时，底层 TCP/SCTP 套接字常被 OS 静默冻结，但 status 仍停留在 'connected'。
+    // 原因：桌面/浏览器普通窗口焦点切换 (focus) 并不会冻结系统套接字，却会频繁触发事件；若对健康的 connected 会话
+    // 在每次 focus 时立刻执行短超时 ping 并在失败一次后强杀，会在大帧排队/主线程解冻瞬间误杀健康连接。
+    if (source === 'focus' && (options.isHealthy ? options.isHealthy() : true)) {
+      log.info('Window focus gained while session is connected and healthy; skipping destructive zombie ping probe.')
+      return
+    }
+    if (!isTestEnv() && now - lastZombieProbeTime < ZOMBIE_PROBE_COOLDOWN_MS) {
+      return
+    }
+    lastZombieProbeTime = now
+
     let isAlive = false
     isResumeProbing = true
     try {
       if (options.pingPeer) {
         log.info('App resumed; performing fast active ping probe to eliminate zombie connection...')
         isAlive = await options.pingPeer()
+        if (!isAlive && !disposed) {
+          // 原因：唤醒首帧可能因主线程水合或 SCTP 队列突发轻微超时，复核重试一次避免单次抖动误杀健康 P2P
+          log.info('First resume ping probe timed out; retrying once before declaring zombie connection...')
+          isAlive = await options.pingPeer()
+        }
       } else if (options.isHealthy) {
         isAlive = options.isHealthy()
       }
@@ -178,6 +199,7 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
       isResumeProbing = false
     }
 
+    if (disposed) return
     if (!isAlive) {
       log.warn('Active ping probe failed on resume (zombie connection detected); forcing fresh reconnect.')
       await safeReconnect('app-resume-zombie-probe-failed')
@@ -186,6 +208,10 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
     }
   }
 
+  const handlePageshow = () => handleResume('pageshow')
+  const handleFocus = () => handleResume('focus')
+  const handleVisibilityChange = () => handleResume('visibility')
+
   const networkChangeHandler = () => {
     log.info('Network connection type changed (e.g. Wi-Fi <-> Cellular), triggering self-healing...')
     handleOnline()
@@ -193,8 +219,8 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
 
   if (typeof window !== 'undefined') {
     window.addEventListener('online', handleOnline)
-    window.addEventListener('pageshow', handleResume)
-    window.addEventListener('focus', handleResume)
+    window.addEventListener('pageshow', handlePageshow)
+    window.addEventListener('focus', handleFocus)
     if ('connection' in navigator && (navigator as any).connection?.addEventListener) {
       try {
         ;(navigator as any).connection.addEventListener('change', networkChangeHandler)
@@ -202,7 +228,7 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
     }
   }
   if (typeof document !== 'undefined') {
-    document.addEventListener('visibilitychange', handleResume)
+    document.addEventListener('visibilitychange', handleVisibilityChange)
   }
 
   return {
@@ -214,8 +240,8 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
       }
       if (typeof window !== 'undefined') {
         window.removeEventListener('online', handleOnline)
-        window.removeEventListener('pageshow', handleResume)
-        window.removeEventListener('focus', handleResume)
+        window.removeEventListener('pageshow', handlePageshow)
+        window.removeEventListener('focus', handleFocus)
         if ('connection' in navigator && (navigator as any).connection?.removeEventListener) {
           try {
             ;(navigator as any).connection.removeEventListener('change', networkChangeHandler)
@@ -223,7 +249,7 @@ export function setupSelfHealing(options: SelfHealingOptions): { dispose: () => 
         }
       }
       if (typeof document !== 'undefined') {
-        document.removeEventListener('visibilitychange', handleResume)
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
       }
     }
   }

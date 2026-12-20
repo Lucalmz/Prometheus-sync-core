@@ -49,7 +49,8 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
   let activeHostSessionId = existing?.activeHostSessionId
   let activeHostDeviceId = existing?.activeHostDeviceId
   let hasLiveHost = false
-  const witnessMaxHlcPts: number[] = []
+  // Deduplicate witness HLC timestamps by sender/deviceId to block Sybil witness duplication.
+  const witnessMaxHlcPts = new Map<string, number>()
 
   if (!cleanCode) {
     return {
@@ -80,6 +81,7 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
     activeHostDeviceId?: string
     hostSessionId?: string
     deviceId?: string
+    sender?: string
     maxKnownHlcPt?: number
     [key: string]: unknown
   }) => {
@@ -108,7 +110,8 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
     }
     const maxPt = Number(data.maxKnownHlcPt ?? 0)
     if (Number.isFinite(maxPt) && maxPt > 0) {
-      witnessMaxHlcPts.push(maxPt)
+      const witnessId = String(data.deviceId || data.sender || 'anonymous')
+      witnessMaxHlcPts.set(witnessId, maxPt)
     }
 
     if (authoritativeEventId && !isPlaceholderEventId(authoritativeEventId)) {
@@ -230,6 +233,6 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
     highestSeenEpoch,
     activeHostSessionId,
     activeHostDeviceId,
-    witnessMaxHlcPts
+    witnessMaxHlcPts: Array.from(witnessMaxHlcPts.values())
   }
 }

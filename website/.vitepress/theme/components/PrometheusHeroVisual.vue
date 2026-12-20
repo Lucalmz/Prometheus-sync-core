@@ -163,14 +163,14 @@ function toggleStream(): void {
             :class="{ 'is-highlight': activeId === 'crdt' || activeId === 'runtime' }"
           />
 
-          <circle r="3.2" fill="#fbbf24" filter="url(#pm-glow-gold)" class="pm-packet pm-packet-a" />
-          <circle r="3.2" fill="#38bdf8" filter="url(#pm-glow-gold)" class="pm-packet pm-packet-b" />
-          <circle r="3" fill="#67e8f9" filter="url(#pm-glow-gold)" class="pm-packet pm-packet-c" />
+          <circle r="3.2" fill="#5c82ff" filter="url(#pm-glow-gold)" class="pm-packet pm-packet-a" />
+          <circle r="3.2" fill="#c86fff" filter="url(#pm-glow-gold)" class="pm-packet pm-packet-b" />
+          <circle r="3" fill="#38bdf8" filter="url(#pm-glow-gold)" class="pm-packet pm-packet-c" />
           <circle r="2.8" fill="#34d399" filter="url(#pm-glow-gold)" class="pm-packet pm-packet-d" />
 
           <g transform="translate(12, 28)">
             <rect width="84" height="60" rx="12" class="pm-svg-node" />
-            <circle cx="15" cy="17" r="3" fill="#38bdf8" />
+            <circle cx="15" cy="17" r="3" fill="#c86fff" />
             <text x="24" y="21" class="pm-svg-title">Client A</text>
             <text x="14" y="38" class="pm-svg-sub">Mobile PWA</text>
             <text x="14" y="50" class="pm-svg-mono">ECDH · SAS</text>
@@ -187,10 +187,10 @@ function toggleStream(): void {
               :class="{ 'is-active': activeId === 'signaling' || activeId === 'runtime' }"
             />
             <rect width="124" height="84" rx="14" class="pm-svg-node pm-svg-host" />
-            <circle cx="16" cy="19" r="3.5" fill="#fbbf24" />
+            <circle cx="16" cy="19" r="3.5" fill="#5c82ff" />
             <text x="26" y="23" class="pm-svg-title pm-svg-title-gold">Active Host</text>
             <text x="14" y="42" class="pm-svg-sub">Epoch #5 · Star Hub</text>
-            <rect x="14" y="52" width="96" height="20" rx="6" fill="rgba(251, 191, 36, 0.1)" stroke="rgba(251, 191, 36, 0.35)" />
+            <rect x="14" y="52" width="96" height="20" rx="6" fill="rgba(28, 78, 255, 0.16)" stroke="rgba(92, 130, 255, 0.45)" />
             <text x="62" y="65" text-anchor="middle" class="pm-svg-badge">CRDT + Clock</text>
           </g>
 
@@ -247,11 +247,7 @@ function toggleStream(): void {
 
 <style scoped>
 .pm-hero-visual {
-  border-color: rgba(255, 255, 255, 0.12);
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.09),
-    0 24px 64px rgba(0, 0, 0, 0.72),
-    0 0 42px rgba(245, 158, 11, 0.06);
+  border-color: var(--pm-border);
 }
 
 .pm-hv-inner {
@@ -302,15 +298,15 @@ function toggleStream(): void {
   border-radius: 999px;
   background: var(--pm-gold-soft);
   color: var(--pm-gold);
-  border: 1px solid rgba(251, 191, 36, 0.36);
+  border: 1px solid rgba(28, 78, 255, 0.32);
   font-weight: 700;
 }
 
 .pm-hv-flow-btn {
   padding: 4px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(148, 163, 184, 0.34);
-  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid var(--pm-border-strong);
+  background: var(--pm-surface-inset);
   color: var(--pm-text-body);
   font-size: 0.72rem;
   font-weight: 600;
@@ -321,7 +317,7 @@ function toggleStream(): void {
 .pm-hv-flow-btn:hover {
   border-color: var(--pm-cyan);
   color: var(--pm-cyan-bright);
-  background: rgba(56, 189, 248, 0.08);
+  background: var(--pm-cyan-soft);
 }
 
 .pm-hv-flow-btn:focus-visible {
@@ -331,9 +327,9 @@ function toggleStream(): void {
 
 .pm-hv-topology {
   padding: 12px;
-  border-radius: 12px;
-  background: radial-gradient(circle at 50% 45%, rgba(251, 191, 36, 0.06), rgba(3, 4, 7, 0.95) 75%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  background: radial-gradient(circle at 50% 45%, rgba(28, 78, 255, 0.14), #090616 78%);
+  border: 1px solid var(--pm-code-border);
 }
 
 .pm-topo-svg {
@@ -343,73 +339,73 @@ function toggleStream(): void {
 }
 
 .pm-conduit-rail {
-  stroke: rgba(251, 191, 36, 0.34);
+  stroke: rgba(92, 130, 255, 0.45);
   stroke-width: 1.6;
   stroke-dasharray: 4 4;
   transition: stroke 0.25s ease, stroke-width 0.25s ease;
 }
 
 .pm-conduit-cyan {
-  stroke: rgba(56, 189, 248, 0.34);
+  stroke: rgba(200, 111, 255, 0.42);
 }
 
 .pm-conduit-rail.is-highlight {
   stroke-width: 2.2;
-  stroke: rgba(251, 191, 36, 0.85);
+  stroke: rgba(92, 130, 255, 0.92);
 }
 
 .pm-conduit-cyan.is-highlight {
-  stroke: rgba(103, 232, 249, 0.85);
+  stroke: rgba(200, 111, 255, 0.92);
 }
 
 .pm-svg-node {
-  fill: #0b0d14;
-  stroke: rgba(148, 163, 184, 0.32);
+  fill: #110c24;
+  stroke: rgba(189, 174, 231, 0.3);
   stroke-width: 1.2;
 }
 
 .pm-svg-host {
-  fill: #0d1019;
-  stroke: rgba(251, 191, 36, 0.65);
+  fill: #150f2e;
+  stroke: rgba(92, 130, 255, 0.72);
   stroke-width: 1.6;
 }
 
 .pm-svg-halo {
   fill: none;
-  stroke: rgba(251, 191, 36, 0.24);
+  stroke: rgba(92, 130, 255, 0.3);
   stroke-width: 1.2;
 }
 
 .pm-svg-halo.is-active {
-  stroke: rgba(251, 191, 36, 0.45);
+  stroke: rgba(200, 111, 255, 0.55);
 }
 
 .pm-svg-title {
   font-size: 11px;
   font-weight: 700;
-  fill: #f8fafc;
+  fill: #f5f3ff;
 }
 
 .pm-svg-title-gold {
-  fill: #fcd34d;
+  fill: #93aeff;
 }
 
 .pm-svg-sub {
   font-size: 9.5px;
-  fill: #94a3b8;
+  fill: #aba0cf;
 }
 
 .pm-svg-mono {
   font-family: var(--vp-font-family-mono);
   font-size: 8.5px;
-  fill: #67e8f9;
+  fill: #dca2ff;
 }
 
 .pm-svg-badge {
   font-family: var(--vp-font-family-mono);
   font-size: 9px;
   font-weight: 700;
-  fill: #fbbf24;
+  fill: #93aeff;
 }
 
 .pm-packet {
@@ -501,13 +497,13 @@ function toggleStream(): void {
 .pm-topo-legend {
   margin-top: 8px;
   padding-top: 8px;
-  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  border-top: 1px dashed rgba(189, 174, 231, 0.18);
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
   gap: 14px;
   font-size: 0.72rem;
-  color: var(--pm-text-muted);
+  color: #cfc4ee;
 }
 
 .pm-legend-item {
@@ -546,8 +542,8 @@ function toggleStream(): void {
   width: 100%;
   padding: 11px 13px;
   border-radius: 12px;
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  background: rgba(8, 10, 16, 0.78);
+  border: 1px solid var(--pm-border);
+  background: var(--pm-surface-inset);
   cursor: pointer;
   transition:
     border-color 0.2s ease,
@@ -557,8 +553,8 @@ function toggleStream(): void {
 }
 
 .pm-layer-btn:hover {
-  border-color: rgba(56, 189, 248, 0.48);
-  background: rgba(15, 19, 30, 0.92);
+  border-color: var(--pm-gold);
+  background: var(--pm-surface-hover);
 }
 
 .pm-layer-btn:active {
@@ -571,9 +567,9 @@ function toggleStream(): void {
 }
 
 .pm-layer-btn[aria-pressed='true'] {
-  border-color: rgba(251, 191, 36, 0.65);
-  background: linear-gradient(135deg, rgba(245, 158, 11, 0.12), rgba(14, 17, 26, 0.96));
-  box-shadow: inset 3px 0 0 var(--pm-gold), 0 8px 24px rgba(0, 0, 0, 0.45);
+  border-color: var(--pm-gold);
+  background: var(--pm-gold-soft);
+  box-shadow: inset 3px 0 0 var(--pm-gold), 0 8px 24px rgba(28, 78, 255, 0.12);
 }
 
 .pm-layer-top {
@@ -589,15 +585,15 @@ function toggleStream(): void {
   font-weight: 700;
   padding: 2px 7px;
   border-radius: 6px;
-  background: rgba(56, 189, 248, 0.12);
+  background: var(--pm-cyan-soft);
   color: var(--pm-cyan-bright);
-  border: 1px solid rgba(56, 189, 248, 0.25);
+  border: 1px solid rgba(172, 36, 255, 0.28);
 }
 
 .pm-layer-btn[aria-pressed='true'] .pm-layer-badge {
-  background: rgba(251, 191, 36, 0.15);
+  background: var(--pm-gold-soft);
   color: var(--pm-gold-bright);
-  border-color: rgba(251, 191, 36, 0.4);
+  border-color: rgba(28, 78, 255, 0.38);
 }
 
 .pm-layer-title {
@@ -632,7 +628,7 @@ function toggleStream(): void {
 .pm-layer-summary {
   margin: 8px 0 0;
   padding-top: 8px;
-  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  border-top: 1px dashed var(--pm-border);
   font-size: 0.83rem;
   line-height: 1.56;
   color: var(--pm-text-body);

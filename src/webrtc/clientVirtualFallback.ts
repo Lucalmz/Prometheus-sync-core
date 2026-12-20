@@ -169,7 +169,7 @@ export function createClientVirtualFallbackController(deps: ClientVirtualFallbac
 
       const bgDc = bgPc.createDataChannel(getSyncNamespaceConfig().dataChannelLabel)
       const bgSender = new DataChannelSender(bgDc)
-      bgDc.onmessage = (e) => ctx.handleChannelMessage(e)
+      bgDc.onmessage = (e) => ctx.handleChannelMessage(e, 'host')
       bgDc.onopen = async () => {
         clearBgProbeTimeoutTimer()
         if (epoch !== getAttemptEpoch()) return
@@ -286,6 +286,11 @@ export function createClientVirtualFallbackController(deps: ClientVirtualFallbac
 
   function activateVirtualFallbackChannel(epoch: number, sessionId: string): boolean {
     if (epoch !== getAttemptEpoch()) return false
+    // Fail closed: never activate encrypted fallback channel before SAS verification succeeds.
+    if (ctx.sas.clientSasState !== 'VERIFIED') {
+      log.warn(`[Security] Refusing VirtualDataChannel activation while SAS state is ${ctx.sas.clientSasState}`)
+      return false
+    }
     const curDc = ctx.getClientDc() as MaybeVirtualChannel | null
     if (curDc && curDc.readyState === 'open' && !curDc.isVirtual) return false
     if (activeVirtualDc) return true
@@ -299,12 +304,13 @@ export function createClientVirtualFallbackController(deps: ClientVirtualFallbac
     const vdc = new VirtualDataChannel({
       label: getSyncNamespaceConfig().virtualDataChannelLabel,
       sessionId,
+      direction: 'c2h',
       getSignaling: ctx.getSignaling,
       getSharedAesKey: () => ctx.sas.clientSharedAesKey,
       getTargetPeerId: ctx.getClientHostSenderId
     })
     activeVirtualDc = vdc
-    vdc.onmessage = (e) => ctx.handleChannelMessage(e)
+    vdc.onmessage = (e) => ctx.handleChannelMessage(e, 'host')
     vdc.onopen = () => {
       if (epoch !== getAttemptEpoch()) return
       clearFailedEpochIfMatch(epoch)
@@ -340,7 +346,7 @@ export function createClientVirtualFallbackController(deps: ClientVirtualFallbac
     // 通知 Host 激活对应会话的虚拟通道，并立即打开本地通道
     void encryptSignalingData(
       ctx.sas.clientSharedAesKey,
-      JSON.stringify({ vdc: 'open', sessionId })
+      JSON.stringify({ vdc: 'open', sessionId, dir: 'c2h' })
     )
       .then((encrypted) => {
         if (epoch !== getAttemptEpoch() || activeVirtualDc !== vdc) return
@@ -366,13 +372,25 @@ export function createClientVirtualFallbackController(deps: ClientVirtualFallbac
   }
 
   async function handleIncomingEncryptedVirtualFrame(encryptedPayload: any): Promise<void> {
+    if (ctx.sas.clientSasState !== 'VERIFIED') return
     const frame = await tryDecryptVirtualFrame(ctx.sas.clientSharedAesKey, encryptedPayload)
     if (frame && frame.sessionId === ctx.getClientSessionId()) {
+      // Reject reflected Client-to-Host frames echoed back to Client.
+      if (frame.dir === 'c2h') {
+        log.warn('[Security] Dropped reflected c2h virtual frame on Client')
+        return
+      }
       if (!activeVirtualDc && !drainingVirtualDc) {
-        activateVirtualFallbackChannel(getAttemptEpoch(), frame.sessionId)
+        if (!activateVirtualFallbackChannel(getAttemptEpoch(), frame.sessionId)) {
+          return
+        }
       }
       if (frame.vdc === 'data' && typeof frame.payload === 'string') {
         const targetDc = activeVirtualDc || drainingVirtualDc
+        if (targetDc && !targetDc.validateIncomingFrame(frame)) {
+          log.warn('[Security] Dropped replayed or invalid virtual frame on Client')
+          return
+        }
         targetDc?.receiveDecryptedPayload(frame.payload)
       }
     }

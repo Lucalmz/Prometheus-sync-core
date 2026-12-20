@@ -39,8 +39,10 @@ export interface MessageDispatcherContext {
   offlineMessages: OfflineMessageManager
   sas: SasSecurityManager
   getClientDc: () => RTCDataChannel | null
+  getClientPc?: () => RTCPeerConnection | null
   getClientSender: () => DataChannelSender | null
   setClientSender: (sender: DataChannelSender | null) => void
+  getStatus?: () => ConnectionStatus
   setStatus: (s: ConnectionStatus) => void
   getLocalUserId: () => string | undefined
   setLocalUserId: (id: string | undefined) => void
@@ -62,17 +64,21 @@ export function createMessageDispatcher(ctx: MessageDispatcherContext) {
   const RECORD_CHUNK_SIZE = 15
 
   function sendMessage(msg: SyncWireMessage, targetId?: string): Promise<void> {
-    console.log(`[WebRTC] Sending message ${msg.type} to ${targetId || 'all'}`)
+    // 原因：允许宿主把高频遥测或日志回传帧（如 DEV_LOG_BATCH / DEV_LOG_ACK）加入 silentLogMessageTypes，
+    // 避免日志传输本身产生的控制台输出再次被日志采集器捕获，导致 250ms 周期空转刷屏。
+    const silentLogTypes = getSyncHostAdapters().webrtc.silentLogMessageTypes
+    if (!silentLogTypes?.includes(msg.type)) {
+      console.log(`[WebRTC] Sending message ${msg.type} to ${targetId || 'all'}`)
+    }
     const payload = JSON.stringify(msg)
     const sendOpts = {
       priority: HIGH_PRIORITY_MSG_TYPES.has(msg.type) ? ('high' as const) : ('normal' as const)
     }
+    // Do not exempt MERGE_ACCOUNT_* from SAS gating so unverified peers cannot invoke credential auth.
     const isControlMsg =
       msg.type === 'SESSION_CONFLICT' ||
       msg.type === 'SESSION_KICKED' ||
-      msg.type === 'TAKEOVER_PROMPT' ||
-      msg.type === 'MERGE_ACCOUNT_REQUEST' ||
-      msg.type === 'MERGE_ACCOUNT_RESPONSE'
+      msg.type === 'TAKEOVER_PROMPT'
 
     if (ctx.isHostMode()) {
       if (targetId) {
@@ -141,7 +147,19 @@ export function createMessageDispatcher(ctx: MessageDispatcherContext) {
         let clientSender = ctx.getClientSender()
         if (!clientSender || clientSender.isAborted() || clientSender.getChannel() !== clientDc) {
           clientSender = new DataChannelSender(clientDc, (isCongested) => {
-            if (isCongested) ctx.setStatus('unstable')
+            if (isCongested) {
+              ctx.setStatus('unstable')
+              return
+            }
+            // 原因：DataChannelSender 在背压期间触发 onCongestion(true) 将状态翻为 'unstable'，
+            // 若在发送成功、队列排空触发 onCongestion(false) 时不对称恢复，连接即使恢复畅通也会永久停留在 'unstable'。
+            if (ctx.getStatus?.() === 'unstable') {
+              const pc = ctx.getClientPc?.()
+              const isVirtual = Boolean((clientDc as any)?.isVirtual)
+              if (clientDc.readyState === 'open' && (isVirtual || !pc || pc.connectionState === 'connected')) {
+                ctx.setStatus('connected')
+              }
+            }
           })
           ctx.setClientSender(clientSender)
         }

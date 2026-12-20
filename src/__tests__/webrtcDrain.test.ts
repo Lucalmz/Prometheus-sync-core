@@ -86,6 +86,7 @@ describe('WebRTC Hot-Upgrade Drain & Transition Hardening (CR-3)', () => {
     let clientSender: any = null
     const ctx: any = {
       sas: {
+        clientSasState: 'VERIFIED',
         clientSharedAesKey: mockAesKey
       },
       getClientSessionId: () => 'session-upgrade-1b',
@@ -372,7 +373,7 @@ describe('WebRTC Hot-Upgrade Drain & Transition Hardening (CR-3)', () => {
     let clientDc: any = null
     let clientSender: any = null
     const ctx: any = {
-      sas: { clientSharedAesKey: mockAesKey },
+      sas: { clientSasState: 'VERIFIED', clientSharedAesKey: mockAesKey },
       getClientSessionId: () => 'session-leak-test',
       getCurrentHostSessionId: () => 'host-1',
       getClientHostSenderId: () => 'host-peer-1',
@@ -472,7 +473,7 @@ describe('WebRTC Hot-Upgrade Drain & Transition Hardening (CR-3)', () => {
     }
 
     const ctx: any = {
-      sas: { clientSharedAesKey: mockAesKey },
+      sas: { clientSasState: 'VERIFIED', clientSharedAesKey: mockAesKey },
       getClientSessionId: () => 'sess-rapid-flap',
       getCurrentHostSessionId: () => 'host-rapid-flap',
       getClientHostSenderId: () => 'host-peer-1',
@@ -523,7 +524,8 @@ describe('WebRTC Hot-Upgrade Drain & Transition Hardening (CR-3)', () => {
       expect(vdc!.isDraining).toBe(false)
     }
 
-    ctrl.activateVirtualFallbackChannel(1, 'sess-flap-final')
+    // Session ID must match ctx.getClientSessionId() ('sess-rapid-flap') now that validateIncomingFrame enforces session binding.
+    ctrl.activateVirtualFallbackChannel(1, 'sess-rapid-flap')
     const finalVdc = ctrl.getActiveVirtualDc()!
     finalVdc.open()
     expect(finalVdc.readyState).toBe('open')
@@ -606,7 +608,7 @@ describe('WebRTC Hot-Upgrade Drain & Transition Hardening (CR-3)', () => {
     let currentEpoch = 1
 
     const ctx: any = {
-      sas: { clientSharedAesKey: mockAesKey },
+      sas: { clientSasState: 'VERIFIED', clientSharedAesKey: mockAesKey },
       getClientSessionId: () => currentSessionId,
       getCurrentHostSessionId: () => 'host-1',
       getClientHostSenderId: () => 'host-peer-1',

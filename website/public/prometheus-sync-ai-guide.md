@@ -1,6 +1,6 @@
 # Prometheus Sync (`prometheus-sync`) — AI Integration Guide
 
-> **Baseline:** `prometheus-sync@0.1.1`
+> **Baseline:** `prometheus-sync@0.2.0`
 > **License:** MIT
 > **Repository:** `https://github.com/Lucalmz/Prometheus-sync-core`
 > **Runtime Dependencies:** `mqtt`, `tinybase`
@@ -15,9 +15,9 @@
 It is engineered for **Host-Star collaborative topologies**: one stationary desktop/non-mobile node acts as the authoritative **Host**, and mobile/desktop peers establish a single DataChannel to the Host for incremental CRDT fan-out (`Client A -> Host -> Client B`).
 
 ### What the kernel handles
-- **Dual-stack signaling (`SignalingChannel`)**: Public MQTT WSS failover (`emqx`, `hivemq`, `mosquitto`) plus optional same-origin LAN WebSocket (`/ws/signal/{room}`), wrapped in PBKDF2 + HMAC-SHA256 signed envelopes and `NonceLruCache` replay protection.
-- **Host election & Epoch fencing**: Total-order arbitration via `compareHostAuthority`, monotonic `hostEpoch` fencing, retained `epoch_beacon`, and clean `HOST_LEAVING` departure.
-- **ECDH + SAS trust gate**: P-256 ECDH key exchange, optional backend handshake tickets, manual 6-digit SAS verification quarantine queue, and AES-256-GCM `VirtualDataChannel` fallback with zero-drop hot cutback to native SCTP.
+- **Dual-stack signaling (`SignalingChannel`)**: Public MQTT WSS failover (`emqx`, `hivemq`, `mosquitto`) plus optional same-origin LAN WebSocket (`/ws/signal/{room}`), PBKDF2-HMAC-SHA256 topic-v2 hashing (`deriveSignalingTopicHash`), fail-closed HMAC-SHA256 signed envelopes, mandatory `nonce`/`timestamp`, and `NonceLruCache` replay protection.
+- **Host election & Epoch fencing**: Deterministic UTF-16 code-point arbitration via `compareHostAuthority`, monotonic `hostEpoch` fencing (bounded by `MAX_VALID_HOST_EPOCH`), retained `epoch_beacon`, Sybil-deduplicated witness clocks, and clean `HOST_LEAVING` departure.
+- **ECDH + SAS trust gate**: P-256 ECDH key exchange, strict local-only SAS verification (remote `sas_verified` cannot self-approve; `sas_challenge` cannot overwrite local fingerprints), pre-PC Offer decryption/trust evaluation, and direction-tagged anti-replay AES-256-GCM `VirtualDataChannel` fallback with zero-drop hot cutback to native SCTP.
 - **Calibrated monotonic clock**: Advances on `performance.now()` anchored by 3-sample min-RTT host calibration and bounded offline sleep compensation (`0..12h`) so skewed wall clocks cannot break CRDT LWW ordering.
 - **TinyBase CRDT sync & persistence**: `16 KiB` UTF-8-safe chunking, inbound `hlcGuard` future-skew rejection, IndexedDB cold hydration, and debounced HTTP snapshots (`409 stale_epoch / stale_revision` aware).
 - **Dual-lane backpressure (`DataChannelSender`)**: High-priority control lane (`PING`, `PONG`, `CLOCK_SYNC_*`, `FORCE_CLOCK_RESYNC`) preempts normal CRDT chunk traffic.
@@ -192,9 +192,9 @@ await runtime.setupRoom()
   - Clock & diagnostics: `getCalibratedClock?.()`, `requestClockSync?.(forceReanchor?)`, `sendForceClockResync?.(targetId, reason?)`, `pingPeer?.(timeoutMs?)`, `getStatus()`, `getTransportInfo()`, `getScoutTransportInfo?.(userId)`, `getDataChannel()`, `isHostMode()`.
 - Signaling & brokers: `SignalingChannel`, `BUILTIN_BROKERS` (`emqx`, `hivemq`, `mosquitto`), `resolveBrokerUrl(targetOrId?)`.
 - Election & witness: `compareHostAuthority(a, b)`, `createHostElectionController(deps)`, `discoverRoomWitness(params)`.
-- Epoch store: `getEpochWitnessRecord`, `getHighestSeenEpoch`, `saveEpochWitnessRecord`, `extractRoomExtraMetadata`, `isPlaceholderEventId`, `isPlaceholderHostUserId`.
+- Epoch store: `MAX_VALID_HOST_EPOCH`, `getEpochWitnessRecord`, `getHighestSeenEpoch`, `saveEpochWitnessRecord`, `extractRoomExtraMetadata`, `isPlaceholderEventId`, `isPlaceholderHostUserId`.
 - Connectivity & self-healing: `setCustomTurnConfig`, `getCustomTurnConfig`, `getEffectiveTurnServers`, `buildIceConfiguration`, `shouldAllowTurnForAttempt`, `shouldForceRelayForAttempt`, `probePublicConnectivity`, `warmUpDoHStunIpv6`, `waitForDoHStunIpv6Bounded`, `probeLocalInterfaceIpv6`, `getCachedPhysicalAddresses`, `TURN_FALLBACK_ATTEMPT = 3`, `CONNECTION_TIMING`, `SILENT_UPGRADE`, `setupSelfHealing(options)`.
-- Virtual tunnel: `VirtualDataChannel`, `tryDecryptVirtualFrame`.
+- Virtual tunnel: `VirtualDataChannel` (supports `direction: 'c2h' | 'h2c'`, `seq` sliding-window & IV replay protection via `validateIncomingFrame`), `tryDecryptVirtualFrame`.
 
 ### `prometheus-sync/crdt`
 - `getOrCreateEventCrdt(eventId, opts?: CreateEventCrdtOptions): EventCrdtHandle`
@@ -205,9 +205,8 @@ await runtime.setupRoom()
   - Defaults: `DEFAULT_CRDT_DEBOUNCE_MS = 1500`, `DEFAULT_CRDT_MAX_WAIT_MS = 5000`.
 - Hub & standalone: `createWebRtcCrdtSynchronizerHub(opts)`, `createStandaloneCrdtStore(...)`.
 - Chunking & HLC guard:
-  - `CRDT_MAX_FRAME_BYTES = 16384` (16 KiB)
-  - `CRDT_CHUNK_DATA_CHARS = 12288` (12 KiB)
-  - `measureUtf8Bytes`, `encodeCrdtSyncFrames`, `createCrdtChunkReassembler(ttlMs = 30_000)`
+  - `CRDT_MAX_FRAME_BYTES = 16384` (16 KiB), `CRDT_CHUNK_DATA_CHARS = 12288` (12 KiB), `MAX_CRDT_CHUNKS_PER_MSG = 512`, `MAX_CRDT_PENDING_MESSAGES = 64`, `MAX_CRDT_TOTAL_BYTES = 16777216`
+  - `measureUtf8Bytes`, `encodeCrdtSyncFrames`, `createCrdtChunkReassembler(ttlMs = 30_000)` (`peerScope`-isolated reassembly with strict integer bounds)
   - `scanStampNode`, `scanMergeableContent`, `scanSyncMessageBody`, `extractMaxHlcPtFromSnapshot`
 
 ### `prometheus-sync/clock`
@@ -222,7 +221,7 @@ await runtime.setupRoom()
 - Errors: `BackpressureTimeoutError`, `SenderAbortedError`.
 
 ### `prometheus-sync/utils`
-- Crypto & replay: `NonceLruCache`, `globalNonceCache`, `generateNonce`, `hasSubtleCrypto`, `sha256Hex`, `deriveHmacKey`, `signSignalingPayload`, `verifySignalingPayload`, `pureJsSha256Bytes`, `pureJsSha256`, `pureJsHmacSha256Bytes`, `pureJsPbkdf2Sha256`.
+- Crypto & replay: `NonceLruCache`, `globalNonceCache`, `generateNonce`, `hasSubtleCrypto`, `sha256Hex`, `deriveHmacKey`, `deriveSignalingTopicHash` (Wire Protocol v2 PBKDF2-HMAC topic derivation), `signSignalingPayload`, `verifySignalingPayload` (fail-closed), `pureJsSha256Bytes`, `pureJsSha256`, `pureJsHmacSha256Bytes`, `pureJsPbkdf2Sha256`.
 - ECDH / AES-GCM / SAS: `generateEcdhKeyPair`, `exportEcdhPublicKey`, `importEcdhPublicKey`, `deriveSharedAesKey`, `encryptSignalingData`, `decryptSignalingData`, `computeSecurityFingerprint`.
 - ECDSA: `generateEcdsaKeyPair`, `exportEcdsaPublicKey`, `importEcdsaPublicKey`, `signDataEcdsa`, `verifyDataEcdsa`.
 - Logging & JSON: `createLogger(tag)`, `setDiagnosticsEnabled(enabled)`, `setDiagnosticsAppName(name)`, `diagnosticLogs`, `clearDiagnosticLogs()`, `exportDiagnosticReport(extraContext?)`, `safeJsonParse<T>(raw, guard?)`.

@@ -1,825 +1,1198 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { withBase } from 'vitepress'
-import PrometheusHeroVisual from './PrometheusHeroVisual.vue'
-import ProtocolSimulator from './ProtocolSimulator.vue'
-import DualLaneVisualizer from './DualLaneVisualizer.vue'
-import QuickstartWorkbench from './QuickstartWorkbench.vue'
-import { useCardSpotlight } from '../utils/spotlight'
+import NexaNavbar from './NexaNavbar.vue'
+import NexaHeroBeams from './NexaHeroBeams.vue'
+import NexaCoreOrb from './NexaCoreOrb.vue'
+import NexaFeatureCard from './NexaFeatureCard.vue'
+import CopyCodeButton from './CopyCodeButton.vue'
 import { useIsEn, useLocalePath } from '../utils/i18n'
 
 const isEn = useIsEn()
 const localePath = useLocalePath()
-
-const shellRef = ref<HTMLElement | null>(null)
-const metricCard0 = ref<HTMLElement | null>(null)
-const metricCard1 = ref<HTMLElement | null>(null)
-const metricCard2 = ref<HTMLElement | null>(null)
-const metricCard3 = ref<HTMLElement | null>(null)
-const boundaryYesRef = ref<HTMLElement | null>(null)
-const boundaryNoRef = ref<HTMLElement | null>(null)
-const ctaBannerRef = ref<HTMLElement | null>(null)
-
-useCardSpotlight(metricCard0)
-useCardSpotlight(metricCard1)
-useCardSpotlight(metricCard2)
-useCardSpotlight(metricCard3)
-useCardSpotlight(boundaryYesRef)
-useCardSpotlight(boundaryNoRef)
-useCardSpotlight(ctaBannerRef)
-
-const ambientPaused = ref(false)
-let revealObserver: IntersectionObserver | null = null
-
-function toggleAmbient(): void {
-  ambientPaused.value = !ambientPaused.value
-}
+const motionPaused = ref(false)
 
 onMounted(() => {
-  if (typeof window === 'undefined') return
-
-  if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
-    ambientPaused.value = true
+  if (typeof window !== 'undefined' && window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+    motionPaused.value = true
   }
+})
 
-  const supportsViewTimeline =
-    typeof CSS !== 'undefined' &&
-    typeof CSS.supports === 'function' &&
-    CSS.supports('(animation-timeline: view()) and (animation-range: entry)')
+function toggleMotion(): void {
+  motionPaused.value = !motionPaused.value
+}
 
-  const noReducedMotion = window.matchMedia('(prefers-reduced-motion: no-preference)').matches
+interface FeatureCardItem {
+  label: string
+  level: 1 | 2 | 3 | 4
+  title: string
+  bullets: string[]
+  href: string
+}
 
-  if (!supportsViewTimeline && noReducedMotion && shellRef.value && typeof IntersectionObserver !== 'undefined') {
-    const targets = shellRef.value.querySelectorAll('.pm-reveal')
-    revealObserver = new IntersectionObserver(
-      (entries) => {
-        for (const entry of entries) {
-          if (entry.isIntersecting) {
-            entry.target.classList.add('is-visible')
-            revealObserver?.unobserve(entry.target)
-          }
+interface PillarItem {
+  label: string
+  href: string
+  start: number
+  bottom: number
+  items: string[]
+}
+
+const featureCards = computed<FeatureCardItem[]>(() =>
+  isEn.value
+    ? [
+        {
+          label: 'Dual-Stack Signaling',
+          level: 1,
+          title: 'MQTT failover & LAN WebSocket with split-brain fencing.',
+          bullets: ['PBKDF2-HMAC topic-v2 & fail-closed HMAC', 'Bounded Epoch Fencing & seamless takeover'],
+          href: localePath('/architecture/signaling-and-election')
+        },
+        {
+          label: 'Zero-Trust Security',
+          level: 2,
+          title: 'P-256 ECDH gates & AES-GCM virtual tunnel fallback.',
+          bullets: ['Strict local SAS gate (no remote bypass)', 'Anti-replay encrypted tunnel hot cutback'],
+          href: localePath('/guide/adapters')
+        },
+        {
+          label: 'CRDT & Clock',
+          level: 3,
+          title: 'Chunked TinyBase CRDT & calibrated monotonic clock.',
+          bullets: ['16 KiB safe chunks + dual-lane backpressure', 'HLC skew guard + IndexedDB cache'],
+          href: localePath('/architecture/crdt-and-clock')
+        },
+        {
+          label: 'Host-Agnostic Ports',
+          level: 4,
+          title: 'Zero framework lock-in via 8 clean host adapters.',
+          bullets: ['Namespace-isolated topics & storage', 'Fits React, Vue, Electron & PWA'],
+          href: localePath('/guide/getting-started')
         }
-      },
-      { threshold: 0.12 }
-    )
+      ]
+    : [
+        {
+          label: '双栈信令与仲裁',
+          level: 1,
+          title: 'MQTT + 局域网双发与确定性防脑裂选举',
+          bullets: ['PBKDF2-HMAC topic-v2 与 fail-closed 验签', '有界 Epoch Fencing 与主备无感接管'],
+          href: localePath('/architecture/signaling-and-election')
+        },
+        {
+          label: '零信任加密门禁',
+          level: 2,
+          title: 'ECDH 密钥协商与虚拟隧道热切回',
+          bullets: ['严格本地 SAS 门禁（禁远端自批准）', '防重放加密虚拟隧道与无感热切回'],
+          href: localePath('/guide/adapters')
+        },
+        {
+          label: 'CRDT 与校准时钟',
+          level: 3,
+          title: 'TinyBase 分片同步与单调防漂移时钟',
+          bullets: ['16 KiB 安全分片 + 双车道背压流控', 'HLC 未来偏移拦截与 IndexedDB 落库'],
+          href: localePath('/architecture/crdt-and-clock')
+        },
+        {
+          label: '宿主解耦装配',
+          level: 4,
+          title: '零框架锁定，8 组端口快速嵌入',
+          bullets: ['独立命名空间彻底隔离多应用', '适配 React / Vue / Electron / PWA'],
+          href: localePath('/guide/getting-started')
+        }
+      ]
+)
 
-    targets.forEach((el) => {
-      el.classList.add('pm-reveal-fallback')
-      revealObserver?.observe(el)
-    })
-  }
-})
+const negativePoints = computed(() =>
+  isEn.value
+    ? [
+        'Fragile NAT hole punching silently drops weak-network peers',
+        'Drifting client wall clocks corrupt CRDT LWW merge order',
+        'Mobile backgrounding kills active hosts and splits rooms',
+        'Large payload bursts starve pings and trigger false drops',
+        'Business tables tightly coupled to WebRTC signaling glue'
+      ]
+    : [
+        '弱网环境下 WebRTC NAT 穿透不稳定，易发生静默断连',
+        '端侧系统时钟漂移直接破坏 CRDT LWW 最终一致顺序',
+        '移动端切后台挂起套接字，导致主机掉线与房间脑裂',
+        '大块业务分片阻塞心跳包，触发误判重连风暴',
+        '业务状态代码与底层信令逻辑强耦合，难以跨项目复用'
+      ]
+)
 
-onBeforeUnmount(() => {
-  if (revealObserver) {
-    revealObserver.disconnect()
-    revealObserver = null
-  }
-})
+const positivePoints = computed(() =>
+  isEn.value
+    ? [
+        'IPv6-first ICE routing + AES-256-GCM virtual tunnel fallback',
+        'RTT-calibrated monotonic clock + HLC future-skew guard',
+        'Desktop Host-Star topology + retained Epoch Fencing locks',
+        'Dual-lane priority queue lets heartbeats preempt bulk chunks',
+        'Hexagonal Ports & Adapters backed by 260 passing kernel tests'
+      ]
+    : [
+        'IPv6 直连优先优化 + AES-256-GCM 虚拟隧道自动兜底',
+        'RTT 单调校准时钟 + HLC 超前偏移拦截守卫',
+        '桌面端 Host-Star 拓扑 + 保留信标 Epoch Fencing 锁定',
+        '双车道背压流控队列让心跳帧绝对抢占大块分片',
+        'Ports & Adapters 六边形解耦，260 项内核测试全绿护航'
+      ]
+)
+
+const pillars = computed<PillarItem[]>(() =>
+  isEn.value
+    ? [
+        {
+          label: 'L1 Signaling',
+          href: localePath('/architecture/signaling-and-election'),
+          start: 2.5,
+          bottom: 7,
+          items: ['MQTT Failover', 'LAN WebSocket', 'HMAC-SHA256', 'Epoch Fencing']
+        },
+        {
+          label: 'L2 Transport',
+          href: localePath('/architecture/overview'),
+          start: 22.2,
+          bottom: 9.08,
+          items: ['P-256 ECDH + SAS', 'ICE Optimizer', 'AES-GCM Tunnel', 'Dual-Lane Queue']
+        },
+        {
+          label: 'L3 State & Clock',
+          href: localePath('/architecture/crdt-and-clock'),
+          start: 41.8,
+          bottom: 11.16,
+          items: ['MergeableStore', '16 KiB Chunker', 'Calibrated Clock', 'IDB + HTTP Sync']
+        },
+        {
+          label: 'L4 Host Ports',
+          href: localePath('/guide/adapters'),
+          start: 61.4,
+          bottom: 13.24,
+          items: ['Namespace Config', '8 Host Adapters', 'Room Runtime', 'Full TS Types']
+        }
+      ]
+    : [
+        {
+          label: 'L1 信令与仲裁',
+          href: localePath('/architecture/signaling-and-election'),
+          start: 2.5,
+          bottom: 7,
+          items: ['MQTT Failover', 'LAN WebSocket', 'HMAC-SHA256', 'Epoch Fencing']
+        },
+        {
+          label: 'L2 传输与安全',
+          href: localePath('/architecture/overview'),
+          start: 22.2,
+          bottom: 9.08,
+          items: ['P-256 ECDH + SAS', 'ICE 优先级优化', 'AES-GCM 虚拟隧道', '双车道背压流控']
+        },
+        {
+          label: 'L3 状态与时间',
+          href: localePath('/architecture/crdt-and-clock'),
+          start: 41.8,
+          bottom: 11.16,
+          items: ['MergeableStore', '16 KiB 安全分片', '单调校准时钟', 'IDB + HTTP 快照']
+        },
+        {
+          label: 'L4 宿主装配',
+          href: localePath('/guide/adapters'),
+          start: 61.4,
+          bottom: 13.24,
+          items: ['独立命名空间', '8 组宿主适配器', 'useSyncRoomRuntime', '完整 TypeScript API']
+        }
+      ]
+)
 </script>
 
 <template>
-  <div ref="shellRef" class="pm-landing-root" :class="{ 'is-ambient-paused': ambientPaused }">
-    <!-- Deep-Space Obsidian Backdrop (Grid + Aurora Glows) -->
-    <div class="pm-obsidian-backdrop" aria-hidden="true">
-      <div class="pm-dot-grid"></div>
-      <div class="pm-aurora pm-aurora-ember"></div>
-      <div class="pm-aurora pm-aurora-ice"></div>
-    </div>
+  <div class="nexa-landing">
+    <NexaNavbar />
 
-    <div class="pm-page-shell pm-landing-shell">
-      <!-- Top Utility Bar: Quick Locale Switch + Ambient Motion Toggle -->
-      <div class="pm-top-utility">
-        <a
-          class="pm-lang-pill"
-          :href="isEn ? withBase('/') : withBase('/en/')"
-          :aria-label="isEn ? '切换到简体中文版' : 'Switch to English'"
+    <main>
+      <!-- =================================================================
+           BAND 1: Full-Screen Dark Hero
+           ================================================================= -->
+      <section id="home" class="nexa-hero">
+        <img
+          class="nexa-hero-bg"
+          :src="withBase('/images/hero-bg.jpg')"
+          alt=""
+          aria-hidden="true"
+          fetchpriority="high"
+        />
+        <NexaHeroBeams :paused="motionPaused" />
+        <div class="nexa-hero-fade" aria-hidden="true"></div>
+
+        <button
+          type="button"
+          class="nexa-motion-toggle"
+          @click="toggleMotion"
         >
-          <span class="pm-lang-active">{{ isEn ? 'EN' : '中' }}</span>
-          <span class="pm-lang-sep" aria-hidden="true">/</span>
-          <span class="pm-lang-target">{{ isEn ? '简体中文' : 'English' }}</span>
-        </a>
-        <button type="button" class="pm-ambient-toggle" @click="toggleAmbient">
           {{
-            ambientPaused
+            motionPaused
               ? isEn
-                ? 'Play Ambient'
-                : '开启氛围动效'
+                ? 'Play motion'
+                : '播放背景动效'
               : isEn
-                ? 'Pause Ambient'
-                : '暂停氛围动效'
+                ? 'Pause motion'
+                : '暂停背景动效'
           }}
         </button>
-      </div>
 
-      <!-- Hero Section -->
-      <section class="pm-hero-grid" :aria-label="isEn ? 'Project Overview' : '项目概览'">
-        <div class="pm-hero-copy">
-          <div class="pm-badge-row pm-stagger pm-stagger-1">
-            <span class="pm-eyebrow">
-              <span class="pm-live-dot" aria-hidden="true"></span>
-              {{ isEn ? 'v0.1.1 · Published on npm' : 'v0.1.1 · npm 公共包已发布' }}
-            </span>
-            <span class="pm-pill-verified">
-              <span aria-hidden="true">✓</span>
-              {{ isEn ? 'SLSA Provenance Verified' : 'SLSA Provenance 已验证' }}
-            </span>
-          </div>
+        <div class="nexa-hero-inner">
+          <span class="nexa-grad-text nexa-hero-kicker">
+            {{ isEn ? 'P2P WebRTC + TinyBase CRDT Sync Kernel' : 'P2P WebRTC + TinyBase CRDT 同步内核' }}
+          </span>
 
-          <h1 class="pm-hero-title pm-stagger pm-stagger-2">
-            <span class="pm-hero-brand">Prometheus Sync</span>
-            <span class="pm-hero-subline">
-              {{
-                isEn
-                  ? 'Universal P2P Sync Kernel for Weak Networks & Offline-First Collaboration'
-                  : '为弱网现场与离线优先协作而生的通用 P2P 同步内核'
-              }}
-            </span>
+          <h1 class="nexa-hero-title">
+            {{ isEn ? 'Deterministic offline sync, built for weak networks.' : '弱网离线协同，由确定性内核驱动。' }}
           </h1>
 
-          <p class="pm-hero-lead pm-stagger pm-stagger-3">
-            <template v-if="isEn">
-              <strong>Prometheus Sync</strong> is a standalone, pure TypeScript synchronization SDK with zero UI framework coupling. It unifies
-              <strong>MQTT / LAN WebSocket dual-stack signaling</strong>, <strong>deterministic host-backup split-brain prevention</strong>,
-              <strong>ECDH + SAS verification gates</strong>, <strong>AES-GCM virtual tunnel fallback</strong>, and
-              <strong>calibrated monotonic clock + TinyBase CRDT chunking</strong> into clean ports so any web or desktop app ships tournament-grade offline sync in 1–2 weeks.
-            </template>
-            <template v-else>
-              <strong>普罗米修斯 (Prometheus Sync)</strong> 是一个独立、零 UI 框架依赖的纯 TypeScript 同步 SDK。它将
-              <strong>MQTT / LAN WebSocket 双栈信令</strong>、<strong>确定性主备防脑裂</strong>、<strong>ECDH + SAS 信任门禁</strong>、
-              <strong>AES-GCM 虚拟隧道兜底</strong> 与 <strong>单调校准时钟 + TinyBase CRDT 分片同步</strong> 收口为标准接口，让任意 Web 或桌面端在 1～2 周内拥有赛场级抗造的离线协同能力。
-            </template>
-          </p>
-
-          <div class="pm-hero-cta pm-stagger pm-stagger-4">
-            <a class="pm-btn pm-btn-primary" :href="localePath('/guide/getting-started')">
-              {{ isEn ? 'Quick Start Guide' : '快速上手指南' }}
-            </a>
-            <a class="pm-btn pm-btn-ghost" :href="localePath('/api')">
-              {{ isEn ? 'API Reference' : '查阅完整 API 文档' }}
-            </a>
-            <a class="pm-btn pm-btn-ghost" :href="localePath('/architecture/overview')">
-              {{ isEn ? 'Deep-Dive Architecture' : '深入原理剖析' }}
-            </a>
-          </div>
-        </div>
-
-        <div class="pm-stagger pm-stagger-3">
-          <PrometheusHeroVisual />
-        </div>
-      </section>
-
-      <!-- Verified Metrics Bento Strip -->
-      <section class="pm-section pm-reveal" :aria-label="isEn ? 'Core Engineering Metrics' : '核心工程指标'">
-        <div class="pm-grid-4">
-          <div ref="metricCard0" class="pm-card pm-spotlight-card pm-metric-card pm-hover-lift">
-            <div class="pm-spotlight-layer" aria-hidden="true"></div>
-            <div class="pm-spotlight-content pm-metric-inner">
-              <div class="pm-metric-val pm-val-gold">{{ isEn ? '0 UI Lock-in' : '0 UI 耦合' }}</div>
-              <div class="pm-metric-key">{{ isEn ? 'Pure TypeScript Kernel' : '纯 TypeScript 内核' }}</div>
-              <p class="pm-metric-note">
-                <template v-if="isEn">
-                  No Vue / React / Pinia dependency. Runtime requires only <code>mqtt</code> and <code>tinybase</code>.
-                </template>
-                <template v-else>
-                  不绑定 Vue / React / Pinia，运行时仅依赖 <code>mqtt</code> 与 <code>tinybase</code>。
-                </template>
-              </p>
-            </div>
-          </div>
-
-          <div ref="metricCard1" class="pm-card pm-spotlight-card pm-metric-card pm-hover-lift">
-            <div class="pm-spotlight-layer" aria-hidden="true"></div>
-            <div class="pm-spotlight-content pm-metric-inner">
-              <div class="pm-metric-val pm-val-emerald">226 Tests</div>
-              <div class="pm-metric-key">{{ isEn ? '21 Kernel Test Suites Green' : '21 组内核单测全绿' }}</div>
-              <p class="pm-metric-note">
-                {{
-                  isEn
-                    ? 'Full coverage across host election, Epoch Fencing, SAS gates, virtual tunnels, and dual-lane backpressure.'
-                    : '完整覆盖主备选举、Epoch Fencing、SAS 门禁、虚拟隧道与双车道背压。'
-                }}
-              </p>
-            </div>
-          </div>
-
-          <div ref="metricCard2" class="pm-card pm-spotlight-card pm-metric-card pm-hover-lift">
-            <div class="pm-spotlight-layer" aria-hidden="true"></div>
-            <div class="pm-spotlight-content pm-metric-inner">
-              <div class="pm-metric-val pm-val-cyan">16 KiB</div>
-              <div class="pm-metric-key">{{ isEn ? 'Safe CRDT Frame Cap' : 'CRDT 安全分片上限' }}</div>
-              <p class="pm-metric-note">
-                {{
-                  isEn
-                    ? '12 KiB UTF-8 safe chunking paired with a preemptive high-priority lane so large snapshots never starve pings.'
-                    : '按 12 KiB UTF-8 安全切分，结合高优先级车道确保大快照不堵死心跳。'
-                }}
-              </p>
-            </div>
-          </div>
-
-          <div ref="metricCard3" class="pm-card pm-spotlight-card pm-metric-card pm-hover-lift">
-            <div class="pm-spotlight-layer" aria-hidden="true"></div>
-            <div class="pm-spotlight-content pm-metric-inner">
-              <div class="pm-metric-val pm-val-gold">{{ isEn ? '8 Ports' : '8 端口' }}</div>
-              <div class="pm-metric-key">Ports &amp; Adapters</div>
-              <p class="pm-metric-note">
-                {{
-                  isEn
-                    ? 'Pluggable identity, snapshots, trust, notifications & plugins — or zero-backend launch with built-in defaults.'
-                    : '身份、快照、信任、通知与插件全部可插拔，也可靠内置默认实现零后端启动。'
-                }}
-              </p>
-            </div>
-          </div>
-        </div>
-      </section>
-
-      <!-- Positioning & Boundaries -->
-      <section class="pm-section pm-reveal" aria-labelledby="pos-heading">
-        <div class="pm-section-head">
-          <span class="pm-eyebrow">Architecture Positioning</span>
-          <h2 id="pos-heading" class="pm-section-title">
+          <p class="nexa-hero-desc">
             {{
               isEn
-                ? 'Crisp Boundaries: The Kernel Guarantees Connectivity & Consistency; Business Logic Stays Yours'
-                : '清晰的架构定位：内核负责“连得上且不冲突”，业务边界彻底留白'
+                ? 'A zero-framework TypeScript SDK unifying dual-stack signaling, host-backup election, ECDH security gates, and CRDT convergence.'
+                : '零 UI 框架依赖的纯 TypeScript 同步 SDK。统一双栈信令、主备防脑裂、ECDH 安全门禁与 CRDT 状态收敛。'
             }}
-          </h2>
-          <p class="pm-section-desc">
-            <template v-if="isEn">
-              Extracted from <a href="https://github.com/Lucalmz/ScoutingPro27" target="_blank" rel="noopener noreferrer">ScoutingPro27</a> and battle-tested across 116 test files and 931 integration tests. The boundary between kernel and host is cleanly defined via <code>SyncNamespaceConfig</code> and <code>SyncHostAdapters</code>:
-            </template>
-            <template v-else>
-              在 <a href="https://github.com/Lucalmz/ScoutingPro27" target="_blank" rel="noopener noreferrer">ScoutingPro27</a> 的实际演进中，我们将同步内核彻底剥离并经受了 116 组测试文件、931 条集成单测验证。内核与宿主之间通过 <code>SyncNamespaceConfig</code> 与 <code>SyncHostAdapters</code> 划出清晰边界：
-            </template>
           </p>
-        </div>
 
-        <div class="pm-grid-2">
-          <div ref="boundaryYesRef" class="pm-card pm-spotlight-card pm-boundary-card pm-boundary-yes">
-            <div class="pm-spotlight-layer" aria-hidden="true"></div>
-            <div class="pm-spotlight-content">
-              <h3 class="pm-card-h">
-                <span class="pm-marker-ok" aria-hidden="true">●</span>
-                {{ isEn ? 'Handled by Kernel (Out of the Box)' : '内核全权接管（开箱即用）' }}
-              </h3>
-              <ul class="pm-list">
-                <template v-if="isEn">
-                  <li><strong>Dual-Stack Signaling &amp; Replay Defense</strong>: EMQX/HiveMQ/Mosquitto failover + LAN <code>/ws/signal/{room}</code>, PBKDF2-derived HMAC-SHA256 signatures, and <code>NonceLruCache(5000)</code>.</li>
-                  <li><strong>Deterministic Host Arbitration</strong>: <code>1500ms</code> probe window + <code>compareHostAuthority</code> total-order election + retained <code>epoch_beacon</code> to fence returning stale hosts.</li>
-                  <li><strong>Zero-Trust Gate &amp; Firewall Fallback</strong>: ECDH P-256 + SAS verification gate; seamless AES-256-GCM virtual tunnel when UDP is blocked with lossless <code>startDrain</code> hot cutback.</li>
-                  <li><strong>Calibrated Monotonic Clock &amp; CRDT Guard</strong>: Neutralizes skewed tablet clocks (<code>MAX_CLOCK_SKEW_MS = 300s</code>) and coordinates IndexedDB cache with debounced HTTP snapshots.</li>
-                </template>
-                <template v-else>
-                  <li><strong>双栈信令与防重放</strong>：EMQX/HiveMQ/Mosquitto Failover + 局域网 <code>/ws/signal/{room}</code>，PBKDF2 衍生 HMAC-SHA256 签名与 <code>NonceLruCache(5000)</code>。</li>
-                  <li><strong>确定性主备仲裁</strong>：<code>1500ms</code> 探测窗 + <code>compareHostAuthority</code> 全序裁决 + Retained <code>epoch_beacon</code> 防旧主复活回滚。</li>
-                  <li><strong>零信任握手与防火墙兜底</strong>：ECDH P-256 + SAS 验证码挂起门禁；UDP 封锁时自动切换 AES-256-GCM 虚拟隧道并支持 <code>startDrain</code> 热切回。</li>
-                  <li><strong>单调校准时钟与 CRDT 护栏</strong>：抵御平板系统时间错乱（<code>MAX_CLOCK_SKEW_MS = 300s</code>），协调 IndexedDB 离线缓存与防抖 HTTP 快照。</li>
-                </template>
-              </ul>
-            </div>
-          </div>
-
-          <div ref="boundaryNoRef" class="pm-card pm-spotlight-card pm-boundary-card pm-boundary-no">
-            <div class="pm-spotlight-layer" aria-hidden="true"></div>
-            <div class="pm-spotlight-content">
-              <h3 class="pm-card-h">
-                <span class="pm-marker-cyan" aria-hidden="true">◆</span>
-                {{ isEn ? 'Owned by Host (Zero Business Intrusion)' : '刻意留给宿主（不侵入业务）' }}
-              </h3>
-              <ul class="pm-list">
-                <template v-if="isEn">
-                  <li><strong>UI Components &amp; State Containers</strong>: Never prescribes Vue, React, Pinia, Redux, or any CSS framework.</li>
-                  <li><strong>Domain Table Schemas</strong>: TinyBase table definitions, field types, and relational projections remain 100% under host control.</li>
-                  <li><strong>Authorization &amp; Record Signing</strong>: Domain rules like ECDSA record verification, read-only table sanitization, and formula evaluators are injected through host hooks.</li>
-                  <li><strong>Backend Auth &amp; Persistence</strong>: Run pure client-side PWA with built-in in-memory TOFU, or wire lightweight WS relay and JSON snapshot endpoints.</li>
-                </template>
-                <template v-else>
-                  <li><strong>UI 组件与状态容器</strong>：不强制使用 Vue、React、Pinia 或任何 CSS 框架。</li>
-                  <li><strong>业务表 Schema 设计</strong>：TinyBase 存几张表、字段如何定义、如何投影到关系数据库完全由宿主决定。</li>
-                  <li><strong>业务权限与数据验签</strong>：如比赛记录 ECDSA 签名、非 Host 成员字段只读清洗、公式求值器等业务策略由宿主通过钩子注入。</li>
-                  <li><strong>后端鉴权与存储实现</strong>：可用内置内存 TOFU 跑纯前端 PWA，也可在后端提供几十行 WS 转发与 JSON 快照持久化。</li>
-                </template>
-              </ul>
-            </div>
-          </div>
+          <a :href="localePath('/guide/getting-started')" class="nexa-cta-btn nexa-hero-cta">
+            <span class="nexa-cta-btn-inner nexa-hero-cta-inner">
+              <span>{{ isEn ? 'Start Building' : '阅读快速上手' }}</span>
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M5 12h14M12 5l7 7-7 7" />
+              </svg>
+            </span>
+          </a>
         </div>
       </section>
 
-      <!-- Interactive Protocol Simulator -->
-      <section class="pm-section pm-reveal" aria-labelledby="sim-heading">
-        <div class="pm-section-head">
-          <span class="pm-eyebrow">Interactive Protocol Walkthrough</span>
-          <h2 id="sim-heading" class="pm-section-title">
-            {{ isEn ? 'Interactive Protocol State Machine & Weak-Network Self-Healing' : '交互式协议演进与弱网自愈演示' }}
+      <!-- =================================================================
+           BAND 2: Dark Hover-Expanding Feature Cards
+           ================================================================= -->
+      <section id="features" class="nexa-trusted">
+        <img
+          class="nexa-section-bg"
+          :src="withBase('/images/features-bg.jpg')"
+          alt=""
+          aria-hidden="true"
+          loading="lazy"
+        />
+
+        <div class="nexa-trusted-header">
+          <h2 class="nexa-trusted-title">
+            <span>{{ isEn ? 'Four core engines working in concert' : '四项核心引擎协同运转' }}</span>
+            <br />
+            <span class="nexa-grad-text">
+              {{ isEn ? 'from first handshake to offline recovery.' : '覆盖断网到重连全链路。' }}
+            </span>
           </h2>
-          <p class="pm-section-desc">
+          <p class="nexa-trusted-sub">
             {{
               isEn
-                ? 'Switch between four real-world resilience scenarios or enable Auto-Play to inspect state transitions, hop routes, and live wire JSON frames:'
-                : '点击上方标签切换四大真实工程场景，支持开启自动演练，逐步查看状态机迁移、链路路径以及线协议 JSON 载荷：'
+                ? 'Framework-agnostic TypeScript kernel verified across 23 test suites and 260 kernel assertions. Select any module to open its docs.'
+                : '不绑定任何前端框架，通过 23 组内核测试套、260 项工程验证。点击任意卡片直接进入对应技术文档。'
             }}
           </p>
         </div>
-        <ProtocolSimulator />
-      </section>
 
-      <!-- Dual-Lane Flow Control -->
-      <section class="pm-section pm-reveal" aria-labelledby="dl-heading">
-        <div class="pm-section-head">
-          <span class="pm-eyebrow pm-eyebrow-cyan">Congestion &amp; Backpressure</span>
-          <h2 id="dl-heading" class="pm-section-title">
-            {{ isEn ? 'Why Large Snapshots Never Drop Connections Over Hotspots or VPNs' : '为什么在热点/VPN 下传大包依然不掉线？' }}
-          </h2>
-          <p class="pm-section-desc">
-            <template v-if="isEn">
-              Dual-lane priority queuing in <code>DataChannelSender</code> paired with <code>clientHeartbeat</code> drain protection ensures control frames are never starved by bulky payload chunks.
-            </template>
-            <template v-else>
-              基于 <code>DataChannelSender</code> 的双车道优先级队列与 <code>clientHeartbeat</code> 排水保护机制，确保控制帧永不被大体积业务分片饿死。
-            </template>
-          </p>
+        <div class="nexa-cards-grid">
+          <NexaFeatureCard
+            v-for="card in featureCards"
+            :key="card.label"
+            :label="card.label"
+            :level="card.level"
+            :title="card.title"
+            :bullets="card.bullets"
+            :href="card.href"
+          />
         </div>
-        <DualLaneVisualizer />
+
+        <div aria-hidden="true" class="nexa-trusted-bottom-fade"></div>
       </section>
 
-      <!-- Quickstart Workbench -->
-      <section class="pm-section pm-reveal" aria-labelledby="qs-heading">
-        <div class="pm-section-head">
-          <span class="pm-eyebrow">Developer Experience</span>
-          <h2 id="qs-heading" class="pm-section-title">
-            {{ isEn ? 'Integrate Into Your Project in 3 Minutes' : '3 分钟接入你的项目' }}
+      <!-- =================================================================
+           BAND 3: Light Contrast Comparison (Freedom Cadence)
+           ================================================================= -->
+      <section id="compare" class="nexa-freedom">
+        <div class="nexa-freedom-head">
+          <span class="nexa-pill-label">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" stroke="#1c4eff" stroke-width="2" />
+              <circle cx="12" cy="12" r="3.5" fill="#1c4eff" />
+            </svg>
+            <span>{{ isEn ? 'Deterministic Control' : '确定性控制' }}</span>
+          </span>
+
+          <h2 class="nexa-freedom-title">
+            <span>{{ isEn ? 'Stop maintaining fragile sync glue.' : '告别脆弱的手写同步胶水。' }}</span>
+            <br />
+            <span class="nexa-grad-text nexa-grad-pb">
+              {{ isEn ? 'Run on a verified kernel.' : '用工业级内核稳态运行。' }}
+            </span>
           </h2>
-          <p class="pm-section-desc">
-            {{
-              isEn
-                ? 'Whether validating a zero-backend offline PWA or shipping a full-stack app with ticket auth and binary plugins, start from the templates below:'
-                : '无论你要快速验证一个无后端离线 PWA，还是构建带服务端票据鉴权与大文件扩展通道的完整产品，都可以直接套用下方模板：'
-            }}
-          </p>
         </div>
-        <QuickstartWorkbench />
-      </section>
 
-      <!-- Bottom Luxury Callout Banner -->
-      <section class="pm-section pm-reveal" :aria-label="isEn ? 'Get Started' : '开始构建'">
-        <div ref="ctaBannerRef" class="pm-card pm-spotlight-card pm-cta-banner">
-          <div class="pm-spotlight-layer" aria-hidden="true"></div>
-          <div class="pm-spotlight-content pm-cta-banner-inner">
-            <div>
-              <span class="pm-eyebrow">Ready for Production</span>
-              <h2 class="pm-cta-title">
-                {{ isEn ? 'Bring Tournament-Grade Offline Sync to Your Next App' : '将赛场级离线协同内核注入你的下一款应用' }}
-              </h2>
-              <p class="pm-cta-sub">
-                <template v-if="isEn">
-                  Explore the integration guide, Ports &amp; Adapters backend contract, or the real-world <code>ScoutingPro27</code> decoupling blueprint.
-                </template>
-                <template v-else>
-                  阅读完整接入指南、Ports &amp; Adapters 后端契约或 <code>ScoutingPro27</code> 实战解耦案例。
-                </template>
-              </p>
+        <div class="nexa-freedom-grid">
+          <div class="nexa-points-col nexa-points-neg">
+            <div v-for="text in negativePoints" :key="text" class="nexa-point-row">
+              <span class="nexa-point-icon nexa-icon-neg" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round">
+                  <path d="M18 6 6 18M6 6l12 12" />
+                </svg>
+              </span>
+              <span class="nexa-point-text nexa-text-neg">{{ text }}</span>
             </div>
-            <div class="pm-cta-actions">
-              <a class="pm-btn pm-btn-primary" :href="localePath('/guide/getting-started')">
-                {{ isEn ? 'Start Building' : '立即开始接入' }}
-              </a>
-              <a class="pm-btn pm-btn-ghost" :href="localePath('/guide/build-from-scratch')">
-                {{ isEn ? 'Build from Scratch' : '从零构建实战' }}
-              </a>
-              <a
-                class="pm-btn pm-btn-ghost"
-                href="https://github.com/Lucalmz/Prometheus-sync-core"
-                target="_blank"
-                rel="noopener noreferrer"
-              >
-                {{ isEn ? 'GitHub Repo' : 'GitHub 仓库' }}
-              </a>
+          </div>
+
+          <div class="nexa-orb-col">
+            <div class="nexa-orb-frame" :aria-label="isEn ? 'Rotating Prometheus Sync core lattice' : 'Prometheus Sync 旋转内核晶格'">
+              <NexaCoreOrb :paused="motionPaused" />
+            </div>
+          </div>
+
+          <div class="nexa-points-col nexa-points-pos">
+            <div v-for="text in positivePoints" :key="text" class="nexa-point-row">
+              <span class="nexa-point-icon nexa-icon-pos" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M20 6 9 17l-5-5" />
+                </svg>
+              </span>
+              <span class="nexa-point-text nexa-text-pos">{{ text }}</span>
             </div>
           </div>
         </div>
       </section>
-    </div>
+
+      <!-- =================================================================
+           BAND 4: Light 4-Layer Architecture Staircase (Precision Cadence)
+           ================================================================= -->
+      <section id="architecture" class="nexa-precision">
+        <img
+          class="nexa-section-bg"
+          :src="withBase('/images/architecture-bg.svg')"
+          alt=""
+          aria-hidden="true"
+          loading="lazy"
+        />
+        <div class="nexa-precision-overlay" aria-hidden="true"></div>
+
+        <div class="nexa-precision-head">
+          <span class="nexa-pill-label">
+            <svg width="18" height="18" viewBox="0 0 17 16" fill="none" aria-hidden="true">
+              <circle cx="8.5" cy="8" r="6.5" stroke="#1c4eff" stroke-width="1.4" />
+              <rect x="8" y="0" width="1" height="3" fill="#1c4eff" />
+              <rect x="8" y="13" width="1" height="3" fill="#1c4eff" />
+              <rect x="0" y="7.5" width="3" height="1" fill="#1c4eff" />
+              <rect x="14" y="7.5" width="3" height="1" fill="#1c4eff" />
+            </svg>
+            <span>{{ isEn ? 'Hexagonal Architecture' : '六边形分层架构' }}</span>
+          </span>
+
+          <h2 class="nexa-precision-title">
+            <span class="nexa-precision-line">{{ isEn ? 'Four strict layers, zero upward coupling.' : '四层严格解耦，单向依赖。' }}</span>
+            <span class="nexa-grad-text nexa-grad-pb">
+              {{ isEn ? 'Jump straight into every layer.' : '点击任意层级直达深度文档。' }}
+            </span>
+          </h2>
+
+          <p class="nexa-precision-sub">
+            {{
+              isEn
+                ? 'Every boundary from encrypted signaling to host adapters is documented with wire contracts and runnable recipes.'
+                : '从签名信令、安全门禁、CRDT 分片到宿主适配器，每一层都有清晰边界、线协议定义与可运行示例。'
+            }}
+          </p>
+        </div>
+
+        <!-- Desktop 4-Step Ascending Staircase -->
+        <div class="nexa-staircase-wrap">
+          <div class="nexa-desktop-staircase">
+            <div
+              v-for="pillar in pillars"
+              :key="pillar.label"
+              class="nexa-pillar-col"
+              :style="{
+                insetInlineStart: `${pillar.start}%`,
+                bottom: `${pillar.bottom}vw`
+              }"
+            >
+              <a :href="pillar.href" class="nexa-pillar-chip">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="nexa-chip-mark">
+                  <circle cx="12" cy="12" r="8.5" stroke="#1c4eff" stroke-width="1.9" />
+                  <circle cx="12" cy="12" r="3.2" fill="#ac24ff" />
+                </svg>
+                <span>{{ pillar.label }}</span>
+              </a>
+
+              <div class="nexa-pillar-stem-wrap">
+                <div class="nexa-grad-line-bg nexa-pillar-stem"></div>
+                <div class="nexa-pillar-items">
+                  <span v-for="item in pillar.items" :key="item" class="nexa-pillar-item">
+                    {{ item }}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Mobile Alternating Stack -->
+          <div class="nexa-mobile-staircase">
+            <div
+              v-for="(pillar, idx) in pillars"
+              :key="pillar.label"
+              class="nexa-mobile-pillar"
+              :class="{ 'is-end': idx % 2 === 1 }"
+            >
+              <a :href="pillar.href" class="nexa-pillar-chip nexa-pillar-chip-sm">
+                <svg viewBox="0 0 24 24" fill="none" aria-hidden="true" class="nexa-chip-mark">
+                  <circle cx="12" cy="12" r="8.5" stroke="#1c4eff" stroke-width="1.9" />
+                  <circle cx="12" cy="12" r="3.2" fill="#ac24ff" />
+                </svg>
+                <span>{{ pillar.label }}</span>
+              </a>
+              <div class="nexa-mobile-stem-row" :class="{ 'is-reverse': idx % 2 === 1 }">
+                <div class="nexa-grad-line-bg nexa-mobile-stem"></div>
+                <div class="nexa-mobile-items" :class="{ 'is-end': idx % 2 === 1 }">
+                  <span v-for="item in pillar.items" :key="item" class="nexa-mobile-item">
+                    {{ item }}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- =================================================================
+           BAND 5: Dark Closing CTA & Docs Footer
+           ================================================================= -->
+      <section class="nexa-closing">
+        <div class="nexa-closing-glow" aria-hidden="true"></div>
+        <div class="nexa-closing-inner">
+          <h2 class="nexa-closing-title">
+            {{ isEn ? 'Ready to ship offline-first P2P sync?' : '准备为你的应用接入离线协同内核？' }}
+          </h2>
+          <p class="nexa-closing-desc">
+            {{
+              isEn
+                ? 'Install the runtime dependencies and follow the step-by-step integration guide or full API reference.'
+                : '安装运行时依赖，按照集成指南或完整 API 参考文档在数小时内完成接入。'
+            }}
+          </p>
+
+          <div class="nexa-install-box">
+            <span class="nexa-install-dollar" aria-hidden="true">$</span>
+            <code class="nexa-install-cmd">npm i prometheus-sync</code>
+            <CopyCodeButton
+              text="npm i prometheus-sync"
+              :label="isEn ? 'Copy install command' : '复制安装命令'"
+            />
+          </div>
+
+          <div class="nexa-closing-actions">
+            <a :href="localePath('/guide/getting-started')" class="nexa-cta-btn">
+              <span class="nexa-cta-btn-inner nexa-closing-cta-inner">
+                {{ isEn ? 'Read Getting Started' : '进入快速上手' }}
+              </span>
+            </a>
+          </div>
+
+          <footer class="nexa-closing-footer">
+            <nav class="nexa-footer-links" :aria-label="isEn ? 'Documentation links' : '文档导航'">
+              <a :href="localePath('/guide/getting-started')">{{ isEn ? 'Getting Started' : '快速上手' }}</a>
+              <a :href="localePath('/guide/adapters')">{{ isEn ? 'Host Adapters' : '宿主适配器' }}</a>
+              <a :href="localePath('/guide/build-from-scratch')">{{ isEn ? 'Build from Scratch' : '从零实战' }}</a>
+              <a :href="localePath('/architecture/overview')">{{ isEn ? 'Architecture' : '架构原理解析' }}</a>
+              <a :href="localePath('/api')">{{ isEn ? 'API Reference' : 'API 文档' }}</a>
+              <a href="https://github.com/Lucalmz/Prometheus-sync-core" target="_blank" rel="noreferrer">GitHub</a>
+              <a href="https://www.npmjs.com/package/prometheus-sync" target="_blank" rel="noreferrer">npm</a>
+            </nav>
+            <p class="nexa-footer-meta">
+              {{
+                isEn
+                  ? 'MIT Licensed · prometheus-sync@0.2.0 · Verified SLSA Provenance'
+                  : 'MIT 开源协议 · prometheus-sync@0.2.0 · SLSA Provenance 已验证'
+              }}
+            </p>
+          </footer>
+        </div>
+      </section>
+    </main>
   </div>
 </template>
 
 <style scoped>
-.pm-landing-root {
+.nexa-landing {
   position: relative;
-  min-height: 100vh;
+  min-height: 100svh;
+  font-family: var(--vp-font-family-base);
   overflow-x: clip;
-  background: var(--pm-bg);
 }
 
-.pm-obsidian-backdrop {
-  position: absolute;
-  inset: 0;
-  pointer-events: none;
-  overflow: hidden;
-  z-index: 0;
-}
-
-.pm-dot-grid {
-  position: absolute;
-  inset: 0;
-  background-image: radial-gradient(rgba(148, 163, 184, 0.16) 1px, transparent 1px);
-  background-size: 28px 28px;
-  -webkit-mask-image: radial-gradient(ellipse 85% 65% at 50% 18%, black 30%, transparent 100%);
-  mask-image: radial-gradient(ellipse 85% 65% at 50% 18%, black 30%, transparent 100%);
-  opacity: 0.55;
-}
-
-.pm-aurora {
-  position: absolute;
-  border-radius: 50%;
-  filter: blur(110px);
-  opacity: 0.24;
-  will-change: transform, opacity;
-}
-
-.pm-aurora-ember {
-  width: 680px;
-  height: 520px;
-  top: -160px;
-  left: -120px;
-  background: radial-gradient(circle, rgba(245, 158, 11, 0.55), rgba(251, 191, 36, 0.14) 55%, transparent 75%);
-}
-
-.pm-aurora-ice {
-  width: 640px;
-  height: 520px;
-  top: -80px;
-  right: -140px;
-  background: radial-gradient(circle, rgba(56, 189, 248, 0.42), rgba(103, 232, 249, 0.12) 55%, transparent 75%);
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .pm-landing-root:not(.is-ambient-paused) .pm-aurora-ember {
-    animation: pm-aurora-drift-a 16s ease-in-out infinite alternate;
-  }
-
-  .pm-landing-root:not(.is-ambient-paused) .pm-aurora-ice {
-    animation: pm-aurora-drift-b 19s ease-in-out infinite alternate;
-  }
-
-  .pm-landing-root:not(.is-ambient-paused) .pm-live-dot {
-    animation: pm-live-pulse 2.2s ease-in-out infinite;
-  }
-}
-
-@keyframes pm-aurora-drift-a {
-  from {
-    transform: translate3d(0, 0, 0) scale(1);
-    opacity: 0.22;
-  }
-  to {
-    transform: translate3d(42px, 28px, 0) scale(1.08);
-    opacity: 0.3;
-  }
-}
-
-@keyframes pm-aurora-drift-b {
-  from {
-    transform: translate3d(0, 0, 0) scale(1);
-    opacity: 0.2;
-  }
-  to {
-    transform: translate3d(-46px, 24px, 0) scale(1.07);
-    opacity: 0.28;
-  }
-}
-
-@keyframes pm-live-pulse {
-  0%,
-  100% {
-    opacity: 0.8;
-    transform: scale(1);
-  }
-  50% {
-    opacity: 1;
-    transform: scale(1.3);
-  }
-}
-
-.pm-landing-shell {
+/* --------------------------------------------------------------------------
+   BAND 1: Full-Screen Hero
+   -------------------------------------------------------------------------- */
+.nexa-hero {
   position: relative;
+  display: flex;
+  min-height: 100svh;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 104px 20px 80px;
+  background-color: #05020d;
+}
+
+.nexa-hero-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.nexa-hero-fade {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
   z-index: 1;
+  height: 200px;
+  background: linear-gradient(to bottom, transparent, #05020d);
+  pointer-events: none;
 }
 
-.pm-top-utility {
+.nexa-hero-inner {
+  position: relative;
+  z-index: 2;
   display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
   align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-bottom: 12px;
+  gap: 22px;
+  max-width: 780px;
+  text-align: center;
 }
 
-.pm-lang-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 5px 12px;
-  border-radius: 999px;
-  border: 1px solid rgba(251, 191, 36, 0.34);
-  background: rgba(12, 14, 22, 0.82);
-  color: var(--pm-text-body);
-  font-size: 0.74rem;
+.nexa-hero-kicker {
+  font-size: clamp(15px, 1.3vw, 19px);
+  font-weight: 500;
+  letter-spacing: -0.01em;
+}
+
+.nexa-hero-title {
+  margin: 0;
+  font-size: clamp(34px, 4.4vw, 60px);
+  line-height: 1.12;
   font-weight: 600;
-  text-decoration: none;
-  transition: border-color 0.16s ease, background-color 0.16s ease, color 0.16s ease;
+  letter-spacing: -0.03em;
+  color: #ffffff;
 }
 
-.pm-lang-pill:hover {
-  border-color: var(--pm-gold);
-  background: rgba(251, 191, 36, 0.1);
-  color: var(--pm-text-strong);
+.nexa-hero-desc {
+  margin: 0;
+  max-width: 58ch;
+  font-size: clamp(15px, 1.2vw, 19px);
+  line-height: 1.6;
+  color: #c2b6e6;
 }
 
-.pm-lang-pill:focus-visible {
-  outline: 2px solid var(--pm-gold);
-  outline-offset: 2px;
+.nexa-hero-cta {
+  margin-top: 8px;
 }
 
-.pm-lang-active {
-  color: var(--pm-gold);
-  font-weight: 700;
+.nexa-hero-cta-inner {
+  padding: 13px 28px;
+  font-size: 0.98rem;
 }
 
-.pm-lang-sep {
-  color: rgba(148, 163, 184, 0.45);
-}
-
-.pm-lang-target {
-  color: var(--pm-cyan-bright);
-}
-
-.pm-ambient-toggle {
-  padding: 5px 12px;
+.nexa-motion-toggle {
+  position: absolute;
+  inset-inline-end: 20px;
+  inset-block-end: 20px;
+  z-index: 4;
+  padding: 6px 12px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  background: rgba(12, 14, 22, 0.72);
-  color: var(--pm-text-muted);
-  font-size: 0.74rem;
-  font-weight: 600;
-  cursor: pointer;
-  transition: border-color 0.16s ease, color 0.16s ease;
-}
-
-.pm-ambient-toggle:hover {
-  border-color: var(--pm-gold);
-  color: var(--pm-gold);
-}
-
-.pm-ambient-toggle:focus-visible {
-  outline: 2px solid var(--pm-gold);
-  outline-offset: 2px;
-}
-
-.pm-hero-grid {
-  display: grid;
-  grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr);
-  gap: 36px;
-  align-items: center;
-  padding-top: 6px;
-}
-
-.pm-badge-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10px;
-  align-items: center;
-}
-
-.pm-live-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--pm-gold);
-  box-shadow: 0 0 8px rgba(251, 191, 36, 0.9);
-}
-
-.pm-pill-verified {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  border: 1px solid rgba(189, 174, 231, 0.24);
+  background: rgba(10, 5, 22, 0.58);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  color: #cfc4ee;
   font-size: 0.76rem;
-  font-weight: 700;
-  color: var(--pm-ok);
-  background: var(--pm-ok-bg);
-  border: 1px solid rgba(52, 211, 153, 0.45);
-  border-radius: 999px;
-  padding: 5px 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color 180ms ease, color 180ms ease, background-color 180ms ease;
 }
 
-.pm-hero-title {
-  margin: 20px 0 16px;
-  font-size: clamp(2.35rem, 4.4vw, 3.45rem);
-  font-weight: 900;
-  line-height: 1.08;
+.nexa-motion-toggle:hover {
+  border-color: rgba(200, 111, 255, 0.55);
+  color: #ffffff;
+  background: rgba(20, 12, 42, 0.8);
+}
+
+.nexa-motion-toggle:focus-visible {
+  outline: 2px solid #5c82ff;
+  outline-offset: 2px;
+}
+
+/* --------------------------------------------------------------------------
+   BAND 2: Dark Feature Cards Showcase
+   -------------------------------------------------------------------------- */
+.nexa-trusted {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(56px, 7vw, 104px);
+  padding: clamp(92px, 11vw, 160px) clamp(16px, 4vw, 40px) clamp(110px, 12vw, 170px);
+  background-color: #060312;
+  overflow: hidden;
+}
+
+.nexa-section-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  pointer-events: none;
+}
+
+.nexa-trusted-header {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 18px;
+  width: 100%;
+  max-width: 1200px;
+  text-align: center;
+}
+
+.nexa-trusted-title {
+  margin: 0;
+  font-size: clamp(30px, 4vw, 54px);
+  line-height: 1.18;
+  font-weight: 600;
   letter-spacing: -0.025em;
+  color: #ffffff;
 }
 
-.pm-hero-brand {
+.nexa-trusted-sub {
+  margin: 0;
+  max-width: 60ch;
+  font-size: clamp(15px, 1.2vw, 18px);
+  line-height: 1.6;
+  color: #cfc4ee;
+}
+
+.nexa-cards-grid {
+  position: relative;
+  z-index: 2;
+  display: grid;
+  width: 100%;
+  max-width: 1220px;
+  grid-template-columns: 1fr;
+  gap: 16px;
+}
+
+@media (min-width: 640px) {
+  .nexa-cards-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1080px) {
+  .nexa-cards-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+
+.nexa-trusted-bottom-fade {
+  position: absolute;
+  inset-inline: 0;
+  inset-block-end: 0;
+  z-index: 1;
+  height: 180px;
+  background: linear-gradient(to bottom, transparent, var(--nexa-band-light-bg));
+  pointer-events: none;
+}
+
+/* --------------------------------------------------------------------------
+   BAND 3: Light Contrast Comparison (Freedom Cadence)
+   -------------------------------------------------------------------------- */
+.nexa-freedom {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 44px;
+  background-color: var(--nexa-band-light-bg);
+  padding: clamp(56px, 7vw, 96px) clamp(16px, 3vw, 40px);
+  transition: background-color 0.25s ease;
+}
+
+.nexa-freedom-head {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px;
+  text-align: center;
+}
+
+.nexa-pill-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  border-radius: 999px;
+  background-color: var(--nexa-band-light-chip-bg);
+  border: 1px solid var(--nexa-band-light-border);
+  padding: 10px 20px;
+  font-size: clamp(14px, 1.1vw, 17px);
+  font-weight: 500;
+  color: var(--nexa-band-light-text);
+}
+
+.nexa-freedom-title {
+  margin: 0;
+  font-size: clamp(30px, 4vw, 54px);
+  line-height: 1.15;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--nexa-band-light-text);
+}
+
+.nexa-grad-pb {
   display: inline-block;
-  background: linear-gradient(125deg, #ffffff 10%, #fde68a 52%, #38bdf8 96%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
+  padding-bottom: 4px;
 }
 
-.pm-hero-subline {
+.nexa-freedom-grid {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 28px 36px;
+  width: 100%;
+  max-width: 1320px;
+  padding-inline: clamp(0px, 2vw, 32px);
+}
+
+@media (min-width: 1024px) {
+  .nexa-freedom-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+    align-items: center;
+  }
+}
+
+.nexa-points-col {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  width: 100%;
+}
+
+.nexa-points-neg {
+  order: 2;
+}
+
+.nexa-orb-col {
+  order: 1;
+  display: flex;
+  justify-content: center;
+}
+
+.nexa-points-pos {
+  order: 3;
+}
+
+@media (min-width: 1024px) {
+  .nexa-points-neg,
+  .nexa-orb-col,
+  .nexa-points-pos {
+    order: initial;
+  }
+}
+
+.nexa-point-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border-radius: 18px;
+  background-color: var(--nexa-band-light-card);
+  border: 1px solid var(--nexa-band-light-border);
+  box-shadow: var(--nexa-band-light-shadow);
+  padding: clamp(12px, 1vw, 16px) clamp(14px, 1.3vw, 20px);
+}
+
+.nexa-point-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: clamp(18px, 1.3vw, 20px);
+  height: clamp(18px, 1.3vw, 20px);
+  flex-shrink: 0;
+}
+
+.nexa-icon-neg {
+  color: var(--nexa-band-light-muted);
+}
+
+.nexa-icon-pos {
+  color: var(--vp-c-brand-1);
+}
+
+.nexa-point-text {
+  font-size: clamp(13.5px, 1.08vw, 16px);
+  line-height: 1.48;
+}
+
+.nexa-text-neg {
+  color: var(--nexa-band-light-muted);
+}
+
+.nexa-text-pos {
+  color: var(--nexa-band-light-text);
+  font-weight: 500;
+}
+
+.nexa-orb-frame {
+  position: relative;
+  width: clamp(230px, 23.5vw, 390px);
+  height: clamp(230px, 23.5vw, 390px);
+  border-radius: 50%;
+  overflow: visible;
+}
+
+/* --------------------------------------------------------------------------
+   BAND 4: Light 4-Layer Architecture Staircase (Precision Cadence)
+   -------------------------------------------------------------------------- */
+.nexa-precision {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: clamp(36px, 4.5vw, 58px);
+  padding: clamp(64px, 8vw, 120px) clamp(16px, 4vw, 60px) clamp(64px, 6vw, 96px);
+  background-color: var(--nexa-band-light-bg);
+  text-align: center;
+  overflow: hidden;
+}
+
+.nexa-precision-overlay {
+  position: absolute;
+  inset: 0;
+  background: var(--nexa-arch-overlay);
+  pointer-events: none;
+}
+
+.nexa-precision-head {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.nexa-precision-title {
+  margin: 22px 0 0;
+  max-width: clamp(680px, 62vw, 920px);
+  font-size: clamp(28px, 4vw, 54px);
+  line-height: 1.15;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: var(--nexa-band-light-text);
+}
+
+.nexa-precision-line {
   display: block;
-  margin-top: 12px;
-  font-size: clamp(1.06rem, 1.85vw, 1.38rem);
-  font-weight: 700;
-  line-height: 1.38;
-  color: var(--pm-text-strong);
 }
 
-.pm-hero-lead {
-  margin: 0 0 28px;
-  font-size: 1.02rem;
-  line-height: 1.75;
-  color: var(--pm-text-muted);
+.nexa-precision-sub {
+  margin: 20px 0 0;
+  max-width: 58ch;
+  font-size: clamp(15px, 1.2vw, 18.5px);
+  line-height: 1.6;
+  color: var(--nexa-band-light-muted);
 }
 
-.pm-hero-lead strong {
-  color: var(--pm-text-strong);
-  font-weight: 700;
+.nexa-staircase-wrap {
+  position: relative;
+  z-index: 2;
+  width: 100%;
+  max-width: 1180px;
 }
 
-.pm-hero-cta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
+.nexa-desktop-staircase {
+  position: relative;
+  display: none;
+  width: 100%;
+  height: clamp(360px, 31vw, 460px);
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .pm-stagger {
-    animation: pm-hero-in 0.38s cubic-bezier(0.22, 1, 0.36, 1) both;
-  }
-  .pm-stagger-1 {
-    animation-delay: 0s;
-  }
-  .pm-stagger-2 {
-    animation-delay: 0.04s;
-  }
-  .pm-stagger-3 {
-    animation-delay: 0.08s;
-  }
-  .pm-stagger-4 {
-    animation-delay: 0.12s;
+@media (min-width: 760px) {
+  .nexa-desktop-staircase {
+    display: block;
   }
 }
 
-@keyframes pm-hero-in {
-  from {
-    opacity: 0.92;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
-
-.pm-metric-card {
-  border-top: 2px solid rgba(255, 255, 255, 0.14);
-}
-
-.pm-metric-inner {
+.nexa-pillar-col {
+  position: absolute;
   display: flex;
   flex-direction: column;
-  gap: 5px;
-}
-
-.pm-metric-val {
-  font-size: 1.65rem;
-  font-weight: 900;
-  font-family: var(--vp-font-family-mono);
-  letter-spacing: -0.02em;
-}
-
-.pm-val-gold {
-  color: var(--pm-gold);
-}
-.pm-val-emerald {
-  color: var(--pm-ok);
-}
-.pm-val-cyan {
-  color: var(--pm-cyan-bright);
-}
-
-.pm-metric-key {
-  font-size: 0.96rem;
-  font-weight: 700;
-  color: var(--pm-text-strong);
-}
-
-.pm-metric-note {
-  margin: 6px 0 0;
-  font-size: 0.84rem;
-  line-height: 1.58;
-  color: var(--pm-text-muted);
-}
-
-.pm-boundary-yes {
-  border-top: 3px solid var(--pm-ok);
-}
-
-.pm-boundary-no {
-  border-top: 3px solid var(--pm-cyan);
-}
-
-.pm-card-h {
-  display: flex;
   align-items: center;
-  gap: 8px;
-  margin: 0 0 14px;
-  font-size: 1.06rem;
-  font-weight: 800;
-  color: var(--pm-text-strong);
 }
 
-.pm-marker-ok {
-  color: var(--pm-ok);
+.nexa-pillar-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  border-radius: 20px;
+  background: var(--nexa-band-light-pill-bg);
+  border: 1px solid var(--nexa-band-light-border);
+  box-shadow: var(--nexa-band-light-shadow);
+  padding: clamp(10px, 1vw, 14px) clamp(16px, 1.6vw, 24px);
+  font-size: clamp(14px, 1.15vw, 17px);
+  font-weight: 600;
+  color: var(--nexa-band-light-text);
+  text-decoration: none;
+  white-space: nowrap;
+  transition:
+    transform 0.22s cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 0.22s ease,
+    box-shadow 0.22s ease;
 }
 
-.pm-marker-cyan {
-  color: var(--pm-cyan-bright);
+.nexa-pillar-chip:hover {
+  transform: translateY(-2px);
+  border-color: var(--vp-c-brand-1);
+  box-shadow: 0 12px 30px rgba(28, 78, 255, 0.16);
 }
 
-.pm-list {
-  margin: 0;
-  padding-left: 18px;
+.nexa-pillar-chip:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 3px;
+}
+
+.nexa-chip-mark {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+}
+
+.nexa-pillar-stem-wrap {
+  position: relative;
+  margin-top: 8px;
+}
+
+.nexa-pillar-stem {
+  width: 1px;
+  height: clamp(140px, 14vw, 200px);
+}
+
+.nexa-pillar-items {
+  position: absolute;
+  inset-inline-start: clamp(16px, 1.8vw, 26px);
+  inset-block-start: 6px;
   display: flex;
   flex-direction: column;
-  gap: 11px;
-  font-size: 0.92rem;
-  line-height: 1.65;
-  color: var(--pm-text-muted);
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--nexa-band-light-text);
 }
 
-.pm-list strong {
-  color: var(--pm-text-strong);
+.nexa-pillar-item {
+  padding: 6px 10px;
+  font-size: clamp(13.5px, 1.05vw, 15.5px);
+  font-weight: 500;
+  white-space: nowrap;
 }
 
-.pm-cta-banner {
-  border-color: rgba(251, 191, 36, 0.34);
-  background: radial-gradient(circle at 85% 20%, rgba(56, 189, 248, 0.1), rgba(14, 16, 24, 0.92) 55%),
-    linear-gradient(135deg, rgba(245, 158, 11, 0.08), rgba(7, 8, 13, 0.96));
-}
-
-.pm-cta-banner-inner {
+.nexa-mobile-staircase {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 24px;
-  flex-wrap: wrap;
+  flex-direction: column;
+  gap: 32px;
+  width: 100%;
 }
 
-.pm-cta-title {
-  margin: 12px 0 6px;
-  font-size: clamp(1.35rem, 2.2vw, 1.8rem);
-  font-weight: 800;
-  color: var(--pm-text-strong);
-}
-
-.pm-cta-sub {
-  margin: 0;
-  font-size: 0.94rem;
-  color: var(--pm-text-muted);
-}
-
-.pm-cta-sub code {
-  font-family: var(--vp-font-family-mono);
-  padding: 2px 6px;
-  border-radius: 6px;
-  background: rgba(255, 255, 255, 0.06);
-  color: var(--pm-cyan-bright);
-}
-
-.pm-cta-actions {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12px;
-}
-
-@media (max-width: 960px) {
-  .pm-hero-grid {
-    grid-template-columns: 1fr;
-  }
-}
-
-@media (forced-colors: active) {
-  .pm-hero-brand {
-    background: none;
-    color: CanvasText;
-  }
-  .pm-obsidian-backdrop {
+@media (min-width: 760px) {
+  .nexa-mobile-staircase {
     display: none;
+  }
+}
+
+.nexa-mobile-pillar {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.nexa-mobile-pillar.is-end {
+  align-items: flex-end;
+}
+
+.nexa-pillar-chip-sm {
+  font-size: 15px;
+  padding: 10px 18px;
+}
+
+.nexa-mobile-stem-row {
+  display: flex;
+  gap: 16px;
+  margin-top: 14px;
+}
+
+.nexa-mobile-stem-row.is-reverse {
+  flex-direction: row-reverse;
+}
+
+.nexa-mobile-stem {
+  width: 1px;
+  min-height: 120px;
+  flex-shrink: 0;
+}
+
+.nexa-mobile-items {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.nexa-mobile-items.is-end {
+  align-items: flex-end;
+}
+
+.nexa-mobile-item {
+  padding-block: 7px;
+  font-size: 14.5px;
+  font-weight: 500;
+  color: var(--nexa-band-light-text);
+}
+
+/* --------------------------------------------------------------------------
+   BAND 5: Dark Closing CTA & Docs Footer
+   -------------------------------------------------------------------------- */
+.nexa-closing {
+  position: relative;
+  overflow: hidden;
+  background: #060312;
+  padding: clamp(72px, 8vw, 112px) 20px 56px;
+  color: #ffffff;
+  text-align: center;
+}
+
+.nexa-closing-glow {
+  position: absolute;
+  inset-inline: 50%;
+  inset-block-start: -120px;
+  width: min(860px, 120vw);
+  height: 360px;
+  transform: translateX(-50%);
+  background: radial-gradient(ellipse at center, rgba(28, 78, 255, 0.28), rgba(172, 36, 255, 0.16) 45%, transparent 72%);
+  pointer-events: none;
+}
+
+.nexa-closing-inner {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 22px;
+  max-width: 820px;
+  margin-inline: auto;
+}
+
+.nexa-closing-title {
+  margin: 0;
+  font-size: clamp(28px, 3.6vw, 46px);
+  line-height: 1.18;
+  font-weight: 600;
+  letter-spacing: -0.025em;
+  color: #ffffff;
+}
+
+.nexa-closing-desc {
+  margin: 0;
+  max-width: 54ch;
+  font-size: clamp(15px, 1.15vw, 18px);
+  line-height: 1.6;
+  color: #cfc4ee;
+}
+
+.nexa-install-box {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px;
+  padding: 9px 12px 9px 18px;
+  border-radius: 999px;
+  background: rgba(20, 14, 42, 0.9);
+  border: 1px solid rgba(189, 174, 231, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.nexa-install-dollar {
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: #c86fff;
+}
+
+.nexa-install-cmd {
+  font-family: var(--vp-font-family-mono);
+  font-size: 0.88rem;
+  color: #e9e4ff;
+}
+
+.nexa-closing-actions {
+  margin-top: 6px;
+}
+
+.nexa-closing-cta-inner {
+  padding: 13px 30px;
+  font-size: 0.98rem;
+}
+
+.nexa-closing-footer {
+  width: 100%;
+  margin-top: 44px;
+  padding-top: 28px;
+  border-top: 1px solid rgba(189, 174, 231, 0.14);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+}
+
+.nexa-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 10px 24px;
+}
+
+.nexa-footer-links a {
+  font-size: 0.9rem;
+  font-weight: 500;
+  color: #cfc4ee;
+  text-decoration: none;
+  transition: color 0.16s ease;
+}
+
+.nexa-footer-links a:hover {
+  color: #ffffff;
+}
+
+.nexa-footer-meta {
+  margin: 0;
+  font-size: 0.82rem;
+  color: #8f82b8;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nexa-pillar-chip {
+    transition: none;
   }
 }
 </style>

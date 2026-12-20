@@ -48,6 +48,7 @@ export function createClientSilentUpgradeManager(deps: ClientSilentUpgradeDeps) 
     failAttempt
   } = deps
   let silentUpgradeTimer: ReturnType<typeof setTimeout> | null = null
+  let silentUpgradeAnswerTimer: ReturnType<typeof setTimeout> | null = null
   let silentUpgradeSettleTimer: ReturnType<typeof setTimeout> | null = null
   let silentUpgradeSettlePollTimer: ReturnType<typeof setInterval> | null = null
   let isSilentUpgradeInFlight = false
@@ -77,6 +78,10 @@ export function createClientSilentUpgradeManager(deps: ClientSilentUpgradeDeps) 
     if (silentUpgradeTimer) {
       clearTimeout(silentUpgradeTimer)
       silentUpgradeTimer = null
+    }
+    if (silentUpgradeAnswerTimer) {
+      clearTimeout(silentUpgradeAnswerTimer)
+      silentUpgradeAnswerTimer = null
     }
     if (silentUpgradeSettleTimer) {
       clearTimeout(silentUpgradeSettleTimer)
@@ -450,9 +455,27 @@ export function createClientSilentUpgradeManager(deps: ClientSilentUpgradeDeps) 
       const startTime = Date.now()
       let upgradeFinished = false
 
+      const rollbackInPlaceOfferIfPending = async () => {
+        if (epoch !== getAttemptEpoch() || ctx.getClientPc() !== pc) return
+        // 原因：就地 iceRestart 调用 setLocalDescription(offer) 后，原本健康的 PeerConnection 会进入
+        // 'have-local-offer'；若 Host 的 Answer 因信令丢包/离线超时未到且不执行 rollback，该活跃连接将永久卡在
+        // 未完成协商态，并在下一次信令/ICE 重协商时彻底僵死。通过 rollback 恢复至 'stable' 可保住现有 UDP 通道。
+        if (pc.signalingState === 'have-local-offer') {
+          try {
+            await pc.setLocalDescription({ type: 'rollback' } as RTCSessionDescriptionInit)
+          } catch (rbErr) {
+            log.warn('[WebRTC Client] Rollback after silent ICE restart timeout failed:', rbErr)
+          }
+        }
+      }
+
       const finishUpgrade = (succeeded: boolean, newType?: string) => {
         if (upgradeFinished) return
         upgradeFinished = true
+        if (silentUpgradeAnswerTimer) {
+          clearTimeout(silentUpgradeAnswerTimer)
+          silentUpgradeAnswerTimer = null
+        }
         if (silentUpgradeSettleTimer) {
           clearTimeout(silentUpgradeSettleTimer)
           silentUpgradeSettleTimer = null
@@ -460,6 +483,9 @@ export function createClientSilentUpgradeManager(deps: ClientSilentUpgradeDeps) 
         if (silentUpgradeSettlePollTimer) {
           clearInterval(silentUpgradeSettlePollTimer)
           silentUpgradeSettlePollTimer = null
+        }
+        if (!succeeded) {
+          void rollbackInPlaceOfferIfPending()
         }
         ctx.peerMgr.endSilentUpgrade(pc)
         isSilentUpgradeInFlight = false
@@ -477,10 +503,30 @@ export function createClientSilentUpgradeManager(deps: ClientSilentUpgradeDeps) 
         }
       }
 
+      silentUpgradeAnswerTimer = setTimeout(async () => {
+        silentUpgradeAnswerTimer = null
+        if (upgradeFinished) return
+        if (epoch !== getAttemptEpoch() || ctx.getClientPc() !== pc) {
+          finishUpgrade(false)
+          return
+        }
+        if (pc.signalingState === 'have-local-offer') {
+          log.warn(
+            `[WebRTC Client] Silent ICE restart Answer timed out after ${SILENT_UPGRADE.ANSWER_TIMEOUT_MS}ms; rolling back local offer to preserve active transport.`
+          )
+          await rollbackInPlaceOfferIfPending()
+          finishUpgrade(false)
+        }
+      }, SILENT_UPGRADE.ANSWER_TIMEOUT_MS)
+
       silentUpgradeSettlePollTimer = setInterval(async () => {
         if (epoch !== getAttemptEpoch() || ctx.getClientPc() !== pc) {
           finishUpgrade(false)
           return
+        }
+        if (pc.signalingState === 'stable' && silentUpgradeAnswerTimer) {
+          clearTimeout(silentUpgradeAnswerTimer)
+          silentUpgradeAnswerTimer = null
         }
         await ctx.peerMgr.updateTransportInfo(pc)
         const newInfo = ctx.peerMgr.currentTransportInfo

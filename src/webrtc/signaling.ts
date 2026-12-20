@@ -6,7 +6,7 @@ import {
   verifySignalingPayload,
   generateNonce,
   NonceLruCache,
-  sha256Hex
+  deriveSignalingTopicHash
 } from '../utils/crypto'
 import {
   ALLOWED_SIGNAL_TYPES,
@@ -20,7 +20,8 @@ import {
 } from '../sync/namespaceConfig'
 import { getSyncHostAdapters } from '../sync/adapters'
 import {
-  extractRoomExtraMetadata
+  extractRoomExtraMetadata,
+  MAX_VALID_HOST_EPOCH
 } from './epochStore'
 import { createLogger } from '../utils/logger'
 
@@ -116,6 +117,28 @@ function isBrowserSimulatedOffline(): boolean {
   return typeof navigator !== 'undefined' && navigator.onLine === false
 }
 
+function isSignalingTestEnv(): boolean {
+  return (
+    (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || process.env?.VITEST === 'true')) ||
+    Boolean((globalThis as any).__vitest_worker__) ||
+    (globalThis as any).__TEST_ALLOW_UNSIGNED_SIGNALING__ !== undefined
+  )
+}
+
+/** 局域网 WebSocket 应用层保活间隔（45s），需显著小于 ScoutingPro27 后端 Jetty IdleTimeout (15 分钟) */
+const LAN_WS_KEEPALIVE_INTERVAL_MS = 45_000
+/** 伴随局域网 WS 已就绪而公网 MQTT 仍未连上时的快速放行兜底窗口（避免干等 MQTT 8000ms connectTimeout） */
+const COMPANION_LAN_FAST_READY_MS = 1500
+/**
+ * 原生 LAN WS 处于 CONNECTING 状态时的公网 MQTT 兜底触发窗口（2500ms）：
+ * 原因：当手机在 LAN 模式下切换至蜂窝网络时，对私网地址（如 192.168.x.x）的 TCP SYN 常被黑洞丢包而非立即 RST，
+ * 浏览器会卡在 CONNECTING 长达数十秒；设置 2500ms 窗口可在局域网静默不可达时快速挂载公网 MQTT 兜底，
+ * 同时不打断正常局域网 100ms 内的 WS 握手。
+ */
+const NATIVE_WS_MQTT_FALLBACK_MS = 2500
+/** Maximum accepted clock skew when calibrating signalingClockOffsetMs from authenticated unicast packets (±30 days). */
+const MAX_SIGNALING_CLOCK_OFFSET_MS = 30 * 24 * 60 * 60 * 1000
+
 /**
  * 混合信令通道：支持 MQTT 公网代理与原生局域网 WebSocket（及双栈伴随桥接）。
  * 特性：
@@ -129,6 +152,14 @@ export class SignalingChannel {
   private wsClient: WebSocket | null = null
   private companionLanWs: WebSocket | null = null
   private mqttReadyFallbackTimer: ReturnType<typeof setTimeout> | null = null
+  private companionReadyFallbackTimer: ReturnType<typeof setTimeout> | null = null
+  private companionReconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private companionReconnectAttempts = 0
+  private nativeWsReconnectTimer: ReturnType<typeof setTimeout> | null = null
+  private nativeWsReconnectAttempts = 0
+  private nativeWsMqttFallbackTimer: ReturnType<typeof setTimeout> | null = null
+  private nativeWsKeepaliveTimer: ReturnType<typeof setInterval> | null = null
+  private companionWsKeepaliveTimer: ReturnType<typeof setInterval> | null = null
   private isClosed: boolean = false
   private topic: string = ''
   private beaconTopic: string = ''
@@ -137,8 +168,11 @@ export class SignalingChannel {
   private epochBeaconCallback: ((beacon: EpochBeaconPayload) => void | Promise<void>) | null = null
   private lastReceivedBeacon: EpochBeaconPayload | null = null
   private hmacKey: CryptoKey | null = null
-  // 允许手机与电脑之间存在最多 ±15 分钟的系统时钟偏差，依靠 5000 容量 Nonce 缓存防重放
+  // 允许手机与电脑之间存在最多 ±15 分钟的系统时钟偏差，依靠 5000 容量 Nonce 缓存防重放；
+  // 若离线设备 CMOS/墙钟偏差超过 ±15 分钟，通过已验签的当前会话单播响应自适应学习 signalingClockOffsetMs
   private nonceCache: NonceLruCache = new NonceLruCache(5000, 15 * 60 * 1000)
+  private signalingClockOffsetMs = 0
+  private signalingClockCalibrated = false
   private currentBrokerIndex = 0
   private isNativeWs = false
   private activeUrl: string = ''
@@ -162,7 +196,7 @@ export class SignalingChannel {
     } catch (e) {
       log.warn('[Signaling] Failed to derive HMAC key:', e)
     }
-    const hashHex = await sha256Hex(this.room + this.namespaceConfig.topicHashSuffix)
+    const hashHex = await deriveSignalingTopicHash(this.hmacKey, this.room, this.namespaceConfig.topicHashSuffix)
     this.topic = `${this.namespaceConfig.topicPrefix}/${hashHex}`
     this.beaconTopic = `${this.topic}/epoch-beacon`
     log.info(`Initialized signaling topic for room [${this.room}]: ${this.topic}`)
@@ -182,6 +216,18 @@ export class SignalingChannel {
 
   isLanMode(): boolean {
     return this.isNativeWs
+  }
+
+  /**
+   * 当前是否处于“原生 LAN WS 不可达、仅靠公网 MQTT 兜底”状态（例如 `?b=lan` 手机切至蜂窝网络）。
+   * 原因：此时 LAN HTTP 源（如 `http://192.168.x.x:8080`）同样物理不可达，调用方据此跳过注定失败/超时的局域网 HTTP 握手票据请求。
+   */
+  isUsingMqttFallbackOnly(): boolean {
+    return (
+      this.isNativeWs &&
+      !(this.wsClient && this.wsClient.readyState === WebSocket.OPEN) &&
+      Boolean(this.client && (this.client as any).connected)
+    )
   }
 
   connect(callbacks: {
@@ -214,16 +260,69 @@ export class SignalingChannel {
     this.connectMqtt(target, callbacks)
   }
 
+  private getSignalingNow(): number {
+    return Math.round(Date.now() + this.signalingClockOffsetMs)
+  }
+
+  private startWsKeepalive(
+    getWs: () => WebSocket | null,
+    isNative: boolean
+  ): void {
+    const isTestEnv = isSignalingTestEnv()
+    if (isTestEnv && !(globalThis as any).__TEST_ENABLE_WS_KEEPALIVE__) return
+    this.stopWsKeepalive(isNative)
+    const intervalMs = (globalThis as any).__TEST_WS_KEEPALIVE_MS__ ?? LAN_WS_KEEPALIVE_INTERVAL_MS
+    // 原因：P2P DataChannel 连通后心跳与同步均不走信令服务器；若无应用层 keepalive，
+    // 赛场长对局静默满 15 分钟会触发 ScoutingPro27 后端 Jetty IdleTimeout 强制断开 WS 并诱发假离线。
+    const timer = setInterval(() => {
+      if (this.isClosed) {
+        this.stopWsKeepalive(isNative)
+        return
+      }
+      const ws = getWs()
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        try {
+          ws.send(JSON.stringify({ type: 'ws_keepalive', sender: this.clientId }))
+        } catch {}
+      }
+    }, intervalMs)
+    if (isNative) {
+      this.nativeWsKeepaliveTimer = timer
+    } else {
+      this.companionWsKeepaliveTimer = timer
+    }
+  }
+
+  private stopWsKeepalive(isNative: boolean): void {
+    if (isNative) {
+      if (this.nativeWsKeepaliveTimer) {
+        clearInterval(this.nativeWsKeepaliveTimer)
+        this.nativeWsKeepaliveTimer = null
+      }
+    } else if (this.companionWsKeepaliveTimer) {
+      clearInterval(this.companionWsKeepaliveTimer)
+      this.companionWsKeepaliveTimer = null
+    }
+  }
+
+  private clearCompanionTimers(): void {
+    if (this.companionReadyFallbackTimer) {
+      clearTimeout(this.companionReadyFallbackTimer)
+      this.companionReadyFallbackTimer = null
+    }
+    if (this.companionReconnectTimer) {
+      clearTimeout(this.companionReconnectTimer)
+      this.companionReconnectTimer = null
+    }
+  }
+
   /**
    * 局域网伴随 WebSocket 桥：
    * 当主机运行在本地 Javalin 后端但默认使用 MQTT 时，同时监听本地 /ws/signal/{room}，
    * 确保扫码选中 "赛场离线热点 (b=lan)" 的手机或外网受限的同局域网设备能零延迟直通主机！
    */
   private connectCompanionLanWs(onConnect?: () => void): void {
-    const isTestEnv =
-      (typeof process !== 'undefined' && (process.env?.NODE_ENV === 'test' || process.env?.VITEST === 'true')) ||
-      Boolean((globalThis as any).__vitest_worker__) ||
-      (globalThis as any).__TEST_ALLOW_UNSIGNED_SIGNALING__ !== undefined
+    const isTestEnv = isSignalingTestEnv()
     if (isTestEnv && !(globalThis as any).__TEST_ENABLE_COMPANION_WS__) return
     if (typeof window === 'undefined' || typeof WebSocket === 'undefined') return
     if (!window.location?.host || getSyncHostAdapters().platform.isStaticCloudHost()) return
@@ -233,6 +332,10 @@ export class SignalingChannel {
         this.companionLanWs.readyState === WebSocket.CONNECTING)
     ) {
       return
+    }
+    if (this.companionReconnectTimer) {
+      clearTimeout(this.companionReconnectTimer)
+      this.companionReconnectTimer = null
     }
 
     try {
@@ -244,11 +347,32 @@ export class SignalingChannel {
       } catch {}
       this.companionLanWs.onopen = () => {
         if (this.isClosed) return
+        this.companionReconnectAttempts = 0
         log.info(`Companion LAN WebSocket bridge active at ${lanWsUrl}`)
-        // 若浏览器处于离线态，则立即以伴随局域网 WS 作为主用信令触发 onConnect；否则等待 MQTT 订阅完成或超时兜底
+        this.startWsKeepalive(() => this.companionLanWs, false)
+        // 1) 若浏览器已处于离线态，立即以伴随局域网 WS 作为主用信令触发 onConnect；
+        // 2) 赛场连无公网 Wi-Fi/桌面热点时 navigator.onLine 仍为 true，若仅等 MQTT 会卡死 8000ms×多节点超时；
+        //    因此在 companionLanWs 连通后启动 1500ms 快速兜底窗口，MQTT 若在此期间连上会提前取消该定时器。
         if (isBrowserSimulatedOffline() && !this.didNotifyConnect) {
           this.didNotifyConnect = true
           onConnect?.()
+        } else if (!this.didNotifyConnect) {
+          if (this.companionReadyFallbackTimer) {
+            clearTimeout(this.companionReadyFallbackTimer)
+          }
+          this.companionReadyFallbackTimer = setTimeout(() => {
+            this.companionReadyFallbackTimer = null
+            if (
+              !this.isClosed &&
+              !this.didNotifyConnect &&
+              this.companionLanWs &&
+              this.companionLanWs.readyState === WebSocket.OPEN
+            ) {
+              log.info(`MQTT not yet ready after ${COMPANION_LAN_FAST_READY_MS}ms; promoting active Companion LAN WS as signaling transport.`)
+              this.didNotifyConnect = true
+              onConnect?.()
+            }
+          }, COMPANION_LAN_FAST_READY_MS)
         }
       }
       this.companionLanWs.onmessage = async (ev) => {
@@ -260,17 +384,103 @@ export class SignalingChannel {
         // 静默忽略伴随通道错误，不影响主通道
       }
       this.companionLanWs.onclose = () => {
+        this.stopWsKeepalive(false)
         this.companionLanWs = null
+        // 原因：无公网赛场环境完全依赖伴随 WS 桥传输信令，断线后仅置 null 会导致本地信令桥永久失联；
+        // 只要信道未显式关闭，必须按指数退避自动重连恢复本地伴随桥。
+        if (!this.isClosed && !this.companionReconnectTimer) {
+          const delayMs = Math.min(15_000, 1000 * Math.pow(2, this.companionReconnectAttempts++))
+          this.companionReconnectTimer = setTimeout(() => {
+            this.companionReconnectTimer = null
+            if (!this.isClosed) {
+              this.connectCompanionLanWs(onConnect)
+            }
+          }, delayMs)
+        }
       }
     } catch {
       this.companionLanWs = null
     }
   }
 
+  private clearNativeWsMqttFallbackTimer(): void {
+    if (this.nativeWsMqttFallbackTimer) {
+      clearTimeout(this.nativeWsMqttFallbackTimer)
+      this.nativeWsMqttFallbackTimer = null
+    }
+  }
+
+  private hasExplicitCustomBroker(): boolean {
+    return Boolean(
+      typeof localStorage !== 'undefined' &&
+        localStorage.getItem(this.namespaceConfig.storageKeys.customBroker)
+    )
+  }
+
+  /**
+   * 为 Native LAN WS 模式挂载公网 MQTT 兜底信道：
+   * 原因：手机端通过 `?b=lan` 扫码入房时 `isNativeWs=true` 且无自定义 Broker；一旦切到蜂窝移动网络，
+   * 私有局域网 IP（如 192.168.x.x）物理不可达，而桌面端 Host 始终挂载在公网 MQTT 上广播心跳。
+   * 此方法仅在未显式配置 customBroker 时挂载内置公网 MQTT 故障转移栈，同时保持 `isNativeWs` 与
+   * LAN WS 后台重试不变，以便切回 Wi-Fi 时能立即切回局域网直连。
+   */
+  private activateNativeWsMqttFallback(callbacks: {
+    onConnect?: () => void
+    onError?: (err?: Error) => void
+  }): void {
+    if (this.isClosed || !this.isNativeWs || this.client || this.hasExplicitCustomBroker()) {
+      return
+    }
+    const isTestEnv = isSignalingTestEnv()
+    if (isTestEnv && !(globalThis as any).__TEST_ENABLE_WS_MQTT_FALLBACK__) {
+      return
+    }
+    if (!this.topic) {
+      void this.initTopic().then(() => {
+        if (!this.isClosed && this.isNativeWs && !this.client && !this.hasExplicitCustomBroker()) {
+          this.activateNativeWsMqttFallback(callbacks)
+        }
+      })
+      return
+    }
+    this.currentBrokerIndex = 0
+    const fallbackUrl = BUILTIN_BROKERS[0]?.url || 'wss://broker.emqx.io:8084/mqtt'
+    log.info(
+      `Native LAN WebSocket unreachable; activating public MQTT fallback (${fallbackUrl}) while continuing LAN WS retries in background.`
+    )
+    this.connectMqtt(fallbackUrl, callbacks)
+  }
+
   private connectNativeWs(url: string, callbacks: { onConnect?: () => void; onError?: (err?: Error) => void }): void {
+    if (this.nativeWsReconnectTimer) {
+      clearTimeout(this.nativeWsReconnectTimer)
+      this.nativeWsReconnectTimer = null
+    }
+    this.clearNativeWsMqttFallbackTimer()
     const fullWsUrl = url.includes('/ws/signal') ? (url.endsWith('/') ? `${url}${this.room}` : `${url}/${this.room}`) : url
     this.activeUrl = fullWsUrl
     log.info(`Connecting to Native LAN WebSocket signaling: ${fullWsUrl}`)
+
+    // 仅用于区分“本次 Socket 是否成功 open 后再断开”（决定先给 LAN 1s 快速重试，还是直接触发公网 MQTT 兜底）；
+    // 绝不作为能否继续退避重连的门控，防止重连闭包的局部标志位永久锁死后续重试。
+    let openedThisSocket = false
+    const isTestEnv = isSignalingTestEnv()
+    const allowMqttFallbackInCurrentEnv = !isTestEnv || Boolean((globalThis as any).__TEST_ENABLE_WS_MQTT_FALLBACK__)
+
+    if (allowMqttFallbackInCurrentEnv && !this.client && !this.hasExplicitCustomBroker()) {
+      const fallbackDelayMs =
+        (globalThis as any).__TEST_NATIVE_WS_MQTT_FALLBACK_MS__ ?? NATIVE_WS_MQTT_FALLBACK_MS
+      this.nativeWsMqttFallbackTimer = setTimeout(() => {
+        this.nativeWsMqttFallbackTimer = null
+        if (
+          !this.isClosed &&
+          this.isNativeWs &&
+          (!this.wsClient || this.wsClient.readyState !== WebSocket.OPEN)
+        ) {
+          this.activateNativeWsMqttFallback(callbacks)
+        }
+      }, fallbackDelayMs)
+    }
 
     try {
       this.wsClient = new WebSocket(fullWsUrl)
@@ -279,6 +489,17 @@ export class SignalingChannel {
       } catch {}
       this.wsClient.onopen = () => {
         if (this.isClosed) return
+        this.clearNativeWsMqttFallbackTimer()
+        openedThisSocket = true
+        this.nativeWsReconnectAttempts = 0
+        this.didNotifyConnect = true
+        // 原因：在纯离线无公网赛场环境中，若曾因热点瞬断短暂触发公网 MQTT 兜底试连但尚未连上，
+        // LAN WS 恢复后立即关停未连接的 MQTT 客户端并复位索引，避免 mqtt.js 在后台持续报错空转。
+        if (this.client && !(this.client as any).connected) {
+          this.closeMqttOnly()
+          this.currentBrokerIndex = 0
+        }
+        this.startWsKeepalive(() => this.wsClient, true)
         log.info(`Native LAN WebSocket connected to ${fullWsUrl}`)
         callbacks.onConnect?.()
       }
@@ -288,15 +509,50 @@ export class SignalingChannel {
       }
       this.wsClient.onerror = (err: any) => {
         log.warn(`Native LAN WebSocket error on ${fullWsUrl}:`, err)
-        callbacks.onError?.(new Error('Native WS Error'))
+        const hasConnectedFallbackMqtt = Boolean(this.client && (this.client as any).connected)
+        if (!hasConnectedFallbackMqtt) {
+          callbacks.onError?.(new Error('Native WS Error'))
+        }
       }
       this.wsClient.onclose = () => {
+        this.clearNativeWsMqttFallbackTimer()
+        this.stopWsKeepalive(true)
+        this.wsClient = null
         log.info(`Native LAN WebSocket closed`)
-        callbacks.onError?.()
+        const hasConnectedFallbackMqtt = Boolean(this.client && (this.client as any).connected)
+        if (!hasConnectedFallbackMqtt) {
+          callbacks.onError?.()
+        }
+        // 原因：旧版把 `openedOnce` 声明在 connectNativeWs 闭包内部，导致第 1 次重连尚未 open 就失败时
+        // 新闭包里 `openedOnce=false` 从而永久中止退避重连。只要信道未显式关闭，无论本次是否 open 成功，
+        // 都必须以封顶指数退避持续重试，才能在 Wi-Fi 恢复或桌面重启后自动恢复 LAN 信令。
+        const allowReconnectInCurrentEnv = !isTestEnv || Boolean((globalThis as any).__TEST_ENABLE_WS_RECONNECT__)
+        if (
+          !this.isClosed &&
+          allowReconnectInCurrentEnv &&
+          !this.nativeWsReconnectTimer
+        ) {
+          const delayMs = Math.min(10_000, 1000 * Math.pow(2, this.nativeWsReconnectAttempts++))
+          this.nativeWsReconnectTimer = setTimeout(() => {
+            this.nativeWsReconnectTimer = null
+            if (!this.isClosed) {
+              this.connectNativeWs(url, callbacks)
+            }
+          }, delayMs)
+        }
+        // 原因：若本次 Socket 在 open 前即关闭（首次直连失败或重连第 1 次即因切蜂窝不可达失败），
+        // 无需再等 2.5s 兜底窗，立即挂载公网 MQTT 兜底以恢复跨网段信令。
+        if (!this.isClosed && !openedThisSocket) {
+          this.activateNativeWsMqttFallback(callbacks)
+        }
       }
     } catch (err: any) {
+      this.clearNativeWsMqttFallbackTimer()
       log.error(`Failed to construct Native WebSocket:`, err)
       callbacks.onError?.(err)
+      if (!this.isClosed) {
+        this.activateNativeWsMqttFallback(callbacks)
+      }
     }
   }
 
@@ -310,6 +566,7 @@ export class SignalingChannel {
     })
 
     let hasConnected = false
+    let didNotifyThisMqtt = false
 
     this.client.on('connect', () => {
       if (this.isClosed) return
@@ -317,9 +574,18 @@ export class SignalingChannel {
       log.info(`MQTT connected successfully to ${brokerUrl}. Subscribing to ${this.topic}...`)
       const notifyReady = () => {
         this.clearMqttReadyFallbackTimer()
+        if (this.companionReadyFallbackTimer) {
+          clearTimeout(this.companionReadyFallbackTimer)
+          this.companionReadyFallbackTimer = null
+        }
         if (this.isClosed) return
-        if (!this.didNotifyConnect) {
+        const isNativeFallbackReady =
+          this.isNativeWs &&
+          !didNotifyThisMqtt &&
+          !(this.wsClient && this.wsClient.readyState === WebSocket.OPEN)
+        if (!this.didNotifyConnect || isNativeFallbackReady) {
           this.didNotifyConnect = true
+          didNotifyThisMqtt = true
           callbacks.onConnect?.()
         }
       }
@@ -360,25 +626,25 @@ export class SignalingChannel {
 
     this.client.on('error', (err) => {
       log.error(`MQTT client error on ${brokerUrl}:`, err)
-      const hasCustomBroker = Boolean(
-        typeof localStorage !== 'undefined' &&
-          localStorage.getItem(this.namespaceConfig.storageKeys.customBroker)
-      )
+      const hasCustomBroker = this.hasExplicitCustomBroker()
       if (!hasConnected && !hasCustomBroker && this.currentBrokerIndex < BUILTIN_BROKERS.length - 1) {
         log.warn(`Attempting failover to backup broker...`)
         this.currentBrokerIndex++
-        this.preferredEndpoint = undefined
+        if (!this.isNativeWs) {
+          this.preferredEndpoint = undefined
+        }
         this.closeMqttOnly()
-        this.connect({
-          onMessage: this.messageCallback!,
-          onEpochBeacon: this.epochBeaconCallback ?? undefined,
-          onConnect: callbacks.onConnect,
-          onError: callbacks.onError
-        })
+        const nextUrl = BUILTIN_BROKERS[this.currentBrokerIndex]?.url || BUILTIN_BROKERS[0]!.url
+        // 原因：直接调用 connectMqtt 切换下一个内置 Broker，避免通过 connect() 重新解析 preferredEndpoint
+        // 覆盖 this.isNativeWs 状态或在 LAN 兜底模式下误挂载 companionLanWs。
+        this.connectMqtt(nextUrl, callbacks)
         return
       }
-      if (this.companionLanWs && this.companionLanWs.readyState === WebSocket.OPEN) {
-        log.info(`MQTT unreachable, but Companion LAN WebSocket is active; staying online in LAN mode.`)
+      if (
+        (this.companionLanWs && this.companionLanWs.readyState === WebSocket.OPEN) ||
+        (this.wsClient && this.wsClient.readyState === WebSocket.OPEN)
+      ) {
+        log.info(`MQTT unreachable, but LAN WebSocket is active; staying online in LAN mode.`)
         if (!this.didNotifyConnect) {
           this.didNotifyConnect = true
           callbacks.onConnect?.()
@@ -390,7 +656,10 @@ export class SignalingChannel {
 
     this.client.on('offline', () => {
       log.warn(`MQTT client entered offline state on ${brokerUrl}`)
-      if (this.companionLanWs && this.companionLanWs.readyState === WebSocket.OPEN) {
+      if (
+        (this.companionLanWs && this.companionLanWs.readyState === WebSocket.OPEN) ||
+        (this.wsClient && this.wsClient.readyState === WebSocket.OPEN)
+      ) {
         if (!this.didNotifyConnect) {
           this.didNotifyConnect = true
           callbacks.onConnect?.()
@@ -415,7 +684,12 @@ export class SignalingChannel {
     if (!msg || msg.type !== 'epoch_beacon') {
       return
     }
-    if (typeof msg.hostEpoch !== 'number' || !Number.isFinite(msg.hostEpoch) || msg.hostEpoch < 1) {
+    if (
+      typeof msg.hostEpoch !== 'number' ||
+      !Number.isSafeInteger(msg.hostEpoch) ||
+      msg.hostEpoch < 1 ||
+      msg.hostEpoch > MAX_VALID_HOST_EPOCH
+    ) {
       return
     }
     if (msg.sender === this.clientId) {
@@ -424,18 +698,22 @@ export class SignalingChannel {
 
     // Retained epoch-beacon purposefully bypasses 15-min NonceLruCache TTL so hours-old beacons remain valid,
     // while strictly validating the room HMAC-SHA256 signature.
-    if (this.hmacKey) {
-      if (!msg.signature) {
-        if (!(globalThis as any).__TEST_ALLOW_UNSIGNED_SIGNALING__) {
-          log.warn(`[Security] Dropped unsigned retained epoch_beacon from ${msg.sender}`)
-          return
-        }
-      } else {
-        const valid = await verifySignalingPayload(this.hmacKey, msg as unknown as Record<string, any>, msg.signature)
-        if (!valid) {
-          log.warn(`[Security] Dropped tampered retained epoch_beacon from ${msg.sender}`)
-          return
-        }
+    const allowUnsigned = Boolean((globalThis as any).__TEST_ALLOW_UNSIGNED_SIGNALING__)
+    if (!this.hmacKey) {
+      if (!allowUnsigned) {
+        log.warn(`[Security] Dropped retained epoch_beacon from ${msg.sender}: signaling HMAC key unavailable`)
+        return
+      }
+    } else if (!msg.signature) {
+      if (!allowUnsigned) {
+        log.warn(`[Security] Dropped unsigned retained epoch_beacon from ${msg.sender}`)
+        return
+      }
+    } else {
+      const valid = await verifySignalingPayload(this.hmacKey, msg as unknown as Record<string, any>, msg.signature)
+      if (!valid) {
+        log.warn(`[Security] Dropped tampered retained epoch_beacon from ${msg.sender}`)
+        return
       }
     }
 
@@ -487,6 +765,11 @@ export class SignalingChannel {
       return
     }
 
+    // 轻量 WS 保活帧仅用于刷新 Jetty IdleTimeout，静默吞掉即可，不参与签名或业务信令分发
+    if (msg.type === 'ws_keepalive') {
+      return
+    }
+
     // 硬隔离安全拦截：信令信道严禁出现任何业务数据指令
     const blockedTypes = new Set<string>([
       'CRDT_SYNC_MSG',
@@ -503,30 +786,75 @@ export class SignalingChannel {
     // 如果指定了 target 且不是自己，忽略
     if (msg.target && msg.target !== this.clientId) return
 
-    // 时间戳与 Nonce 防重放校验 (±15min 容忍跨设备时钟误差 + Nonce 严格防重放与双通道去重)
-    if (msg.timestamp && msg.nonce) {
-      const fresh = this.nonceCache.verifyAndAdd(msg.nonce, msg.timestamp)
+    // 原因：先执行 HMAC-SHA256 全载荷验签再检查 Nonce/Timestamp 缓存，避免未认证伪造包污染 NonceLruCache
+    // 或触发下方的抗重放时钟偏移校准；只有在签名合法后才决定是否纳入防重放状态机。
+    const allowUnsigned = Boolean((globalThis as any).__TEST_ALLOW_UNSIGNED_SIGNALING__)
+    let isCryptographicallyAuthenticated = false
+    if (!this.hmacKey) {
+      if (!allowUnsigned) {
+        log.warn(`[Security] Dropped signaling message from ${msg.sender}: signaling HMAC key unavailable (type: ${msg.type || 'unknown'}).`)
+        return
+      }
+    } else if (!msg.signature) {
+      if (!allowUnsigned) {
+        log.warn(`[Security] Dropped signaling message from ${msg.sender}: missing mandatory HMAC signature (type: ${msg.type || 'unknown'}).`)
+        return
+      }
+    } else {
+      const valid = await verifySignalingPayload(this.hmacKey, msg, msg.signature)
+      if (!valid) {
+        log.warn(`[Security] Dropped signaling message from ${msg.sender}: invalid HMAC signature (type: ${msg.type || 'unknown'}).`)
+        return
+      }
+      isCryptographicallyAuthenticated = true
+    }
+
+    // 时间戳与 Nonce 防重放校验 (±15min 容忍跨设备时钟误差 + Nonce 严格防重放与双通道去重)：
+    // 原因：离线平板/手机 CMOS 漂移经常超过 15 分钟，而 DataChannel 校准时钟要等建连成功后才运行；
+    // 1) 仅允许从首次收到、且通过 HMAC 验签、带有本连接新鲜随机 clientId 的单播信令做一次性有界 (±30d) 偏移对齐，
+    //    防止攻击者用重复单播包不断漂移时钟偏移或驱逐 Nonce 缓存；
+    // 2) 对无状态发现包 (client_hello / host_discovery) 且首次出现的 HMAC 认证 Nonce 放行并登记到 cache，
+    //    使 Host 能回传单播 host_hello 完成闭环对时后再进入 Offer/Candidate 严格时间窗拦截。
+    const hasReplayFields =
+      typeof msg.nonce === 'string' &&
+      msg.nonce.length > 0 &&
+      typeof msg.timestamp === 'number' &&
+      Number.isFinite(msg.timestamp)
+    if (!hasReplayFields) {
+      if (!allowUnsigned) {
+        log.warn(`[Security] Dropped signaling message from ${msg.sender}: missing mandatory nonce or finite timestamp (type: ${msg.type || 'unknown'}).`)
+        return
+      }
+    } else {
+      let refNow = this.getSignalingNow()
+      let fresh = this.nonceCache.verifyAndAdd(msg.nonce, msg.timestamp, refNow)
+      if (!fresh && isCryptographicallyAuthenticated && !this.nonceCache.has(msg.nonce)) {
+        const isAllowedClockCalType =
+          msg.type === 'host_hello' ||
+          msg.type === 'host_heartbeat' ||
+          msg.type === 'epoch_beacon'
+        const candidateOffset = msg.timestamp - Date.now()
+        if (
+          !this.signalingClockCalibrated &&
+          isAllowedClockCalType &&
+          msg.target === this.clientId &&
+          Math.abs(candidateOffset) <= MAX_SIGNALING_CLOCK_OFFSET_MS
+        ) {
+          this.signalingClockOffsetMs = candidateOffset
+          this.signalingClockCalibrated = true
+          refNow = this.getSignalingNow()
+          log.info(
+            `[Signaling] Adapted signalingClockOffsetMs=${this.signalingClockOffsetMs}ms from HMAC-authenticated unicast '${msg.type || 'signal'}' targeting this fresh clientId.`
+          )
+          fresh = this.nonceCache.verifyAndAdd(msg.nonce, msg.timestamp, refNow)
+        } else if (msg.type === 'client_hello' || msg.type === 'host_discovery') {
+          this.nonceCache.addUnchecked(msg.nonce, refNow, refNow)
+          fresh = true
+        }
+      }
       if (!fresh) {
         log.warn(`[Security] Dropped signaling message from ${msg.sender}: invalid timestamp (${msg.timestamp}) or replayed/duplicate nonce (${msg.nonce}).`)
         return
-      }
-    }
-
-    // 全载荷 HMAC-SHA256 签名校验（严格校验，不可跳过）
-    if (this.hmacKey) {
-      if (!msg.signature) {
-        if ((globalThis as any).__TEST_ALLOW_UNSIGNED_SIGNALING__) {
-          // legacy unit test fixtures bypass
-        } else {
-          log.warn(`[Security] Dropped signaling message from ${msg.sender}: missing mandatory HMAC signature (type: ${msg.type || 'unknown'}).`)
-          return
-        }
-      } else {
-        const valid = await verifySignalingPayload(this.hmacKey, msg, msg.signature)
-        if (!valid) {
-          log.warn(`[Security] Dropped signaling message from ${msg.sender}: invalid HMAC signature (type: ${msg.type || 'unknown'}).`)
-          return
-        }
       }
     }
 
@@ -555,7 +883,8 @@ export class SignalingChannel {
     const envelope: Record<string, unknown> = {
       ...(data as Record<string, unknown>),
       sender: this.clientId,
-      timestamp: Date.now(),
+      // 使用经单播信令自适应对齐后的时间戳，确保强时钟偏差离线设备发出的 Offer/Candidate 也能落在对端 ±15min 窗内
+      timestamp: this.getSignalingNow(),
       nonce: generateNonce()
     }
     if (target) {
@@ -580,9 +909,23 @@ export class SignalingChannel {
     const payloadString = JSON.stringify(envelope)
     let sentAny = false
 
-    if (this.isNativeWs && this.wsClient && this.wsClient.readyState === WebSocket.OPEN) {
-      this.wsClient.send(payloadString)
-      sentAny = true
+    if (this.isNativeWs) {
+      let wsSent = false
+      if (this.wsClient && this.wsClient.readyState === WebSocket.OPEN) {
+        this.wsClient.send(payloadString)
+        wsSent = true
+        sentAny = true
+      }
+      // 原因：LAN WS 切蜂窝断开后已由公网 MQTT 兜底；即使 LAN WS 刚恢复或仍在重连中，
+      // 只要兜底 MQTT 处于可用状态且（LAN 未发出或 MQTT 已连上），同步双发可由对端 NonceLruCache 自动去重。
+      if (
+        this.client &&
+        typeof this.client.publish === 'function' &&
+        (!wsSent || (this.client as any).connected)
+      ) {
+        this.client.publish(this.topic, payloadString)
+        sentAny = true
+      }
     } else if (this.client && typeof this.client.publish === 'function') {
       this.client.publish(this.topic, payloadString)
       sentAny = true
@@ -607,7 +950,10 @@ export class SignalingChannel {
 
   isConnected(): boolean {
     if (this.isNativeWs) {
-      return Boolean(this.wsClient && this.wsClient.readyState === WebSocket.OPEN)
+      return Boolean(
+        (this.wsClient && this.wsClient.readyState === WebSocket.OPEN) ||
+          (this.client && (this.client as any).connected)
+      )
     }
     if (
       this.companionLanWs &&
@@ -655,6 +1001,14 @@ export class SignalingChannel {
   close(): void {
     this.isClosed = true
     this.clearMqttReadyFallbackTimer()
+    this.clearCompanionTimers()
+    this.clearNativeWsMqttFallbackTimer()
+    this.stopWsKeepalive(true)
+    this.stopWsKeepalive(false)
+    if (this.nativeWsReconnectTimer) {
+      clearTimeout(this.nativeWsReconnectTimer)
+      this.nativeWsReconnectTimer = null
+    }
     if (this.wsClient) {
       try {
         this.wsClient.onopen = null

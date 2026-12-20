@@ -43,6 +43,8 @@ export interface ChannelMessageHandlerContext {
   enqueueHostTask: (sender: string, task: () => Promise<void>) => Promise<void>
   cleanupPeerResources: (peerId: string) => void
   closeClient: () => void
+  /** 被 Host 显式踢出（如账号顶号/踢除）时调用，必须同步关停信令与自动恢复防止复活重连 */
+  kickClient?: () => void
   setStatus: (s: ConnectionStatus) => void
   getCurrentEventId?: () => string
   getUsername?: () => string
@@ -82,9 +84,15 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
       return
     }
 
-    log.info(`Received message ${msg.type} from ${senderId || 'unknown'}`)
-
+    // 原因：与发送端对齐，对 silentLogMessageTypes 静默跳过入站日志打印，切断远程日志回传的自激放大链路；
+    // 同时 Client 模式默认对端标识为 'host'，避免日志频繁刷出无意义的 `from unknown`。
     const isHostMode = ctx.isHostMode()
+    const peerLabel = senderId || (isHostMode ? 'unknown' : 'host')
+    const silentLogTypes = getSyncHostAdapters().webrtc.silentLogMessageTypes
+    if (!silentLogTypes?.includes(msg.type)) {
+      log.info(`Received message ${msg.type} from ${peerLabel}`)
+    }
+
     const callbacks = ctx.callbacks
 
     const normalizeIncomingEventId = (rawEventId?: string): string | undefined => {
@@ -102,9 +110,11 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
       return rawEventId
     }
 
+    // Only promote a staged probe PC if this message actually arrived on the open staged DataChannel;
+    // promoting on any message (e.g. a 2s PING on the active TURN channel) tears down the live connection (R13).
     if (isHostMode && senderId && ctx.stagedClients?.has(senderId)) {
       const staged = ctx.stagedClients.get(senderId)
-      if (staged) {
+      if (staged && staged.dc && staged.dc.readyState === 'open' && ev?.target === staged.dc) {
         const oldActive = ctx.clients.get(senderId)
         if (oldActive && oldActive !== staged) {
           if (oldActive.dc) {
@@ -196,8 +206,19 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
       }
       case 'REQUEST_SYNC':
         if (isHostMode && senderId) {
-          const senderUserId = msg.senderUserId
-          const senderUserName = msg.senderUserName
+          const existingBoundUserId = ctx.clientIdToScoutId.get(senderId)
+          const claimedUserId = msg.senderUserId
+          // Security: never allow REQUEST_SYNC to overwrite an already-bound peer identity (prevents DM flush hijacking
+          // and getPeerUserId spoofing for downstream ECDSA member_identities countersigning).
+          if (existingBoundUserId && claimedUserId && claimedUserId !== existingBoundUserId) {
+            log.warn(
+              `[WebRTC Host Security] Ignored spoofed senderUserId="${claimedUserId}" in REQUEST_SYNC from ${senderId} (bound="${existingBoundUserId}")`
+            )
+          }
+          const senderUserId = existingBoundUserId || claimedUserId
+          const senderUserName = existingBoundUserId && claimedUserId && claimedUserId !== existingBoundUserId
+            ? ctx.clientIdToScoutName.get(senderId)
+            : msg.senderUserName
 
           if (senderUserId) {
             // Mode 1: SAME USER ID - Multi-Device Coexistence!
@@ -301,27 +322,15 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
               }
             }
 
-            const staged = ctx.stagedClients.get(senderId)
-            if (staged) {
-              const oldActive = ctx.clients.get(senderId)
-              if (oldActive && oldActive !== staged) {
-                if (oldActive.dc) oldActive.dc.onclose = null
-                oldActive.pc.onconnectionstatechange = null
-                oldActive.pc.oniceconnectionstatechange = null
-                oldActive.dc?.close()
-                oldActive.pc.close()
-              }
-              ctx.clients.set(senderId, staged)
-              ctx.stagedClients.delete(senderId)
-            }
-
             let clientSet = ctx.scoutIdToClientIds.get(senderUserId)
             if (!clientSet) {
               clientSet = new Set<string>()
               ctx.scoutIdToClientIds.set(senderUserId, clientSet)
             }
             clientSet.add(senderId)
-            ctx.clientIdToScoutId.set(senderId, senderUserId)
+            if (!existingBoundUserId) {
+              ctx.clientIdToScoutId.set(senderId, senderUserId)
+            }
             if (senderUserName) {
               ctx.clientIdToScoutName.set(senderId, senderUserName)
               callbacks.onClientConnected?.(senderUserId, senderUserName)
@@ -361,20 +370,6 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
           const senderUserId = msg.senderUserId
           const senderUserName = msg.senderUserName
           if (senderUserId) {
-            const staged = ctx.stagedClients.get(senderId)
-            if (staged) {
-              const oldActive = ctx.clients.get(senderId)
-              if (oldActive && oldActive !== staged) {
-                if (oldActive.dc) oldActive.dc.onclose = null
-                oldActive.pc.onconnectionstatechange = null
-                oldActive.pc.oniceconnectionstatechange = null
-                oldActive.dc?.close()
-                oldActive.pc.close()
-              }
-              ctx.clients.set(senderId, staged)
-              ctx.stagedClients.delete(senderId)
-            }
-
             let clientSet = ctx.scoutIdToClientIds.get(senderUserId)
             if (!clientSet) {
               clientSet = new Set<string>()
@@ -495,6 +490,10 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
       }
 
       case 'ACK_SYNC':
+        if (isHostMode) {
+          log.warn(`[WebRTC Host Security] Ignored client-sent ACK_SYNC from ${senderId}`)
+          break
+        }
         if (!Array.isArray(msg.recordIds)) {
           console.warn('[WebRTC] Received ACK_SYNC with non-array recordIds payload, ignoring')
           break
@@ -510,19 +509,35 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
         break
 
       case 'DIRECT_MESSAGE': {
+        if (isHostMode && senderId && quarantinedSenders.has(senderId)) {
+          log.warn(`[WebRTC Host] Dropping DIRECT_MESSAGE from quarantined conflicting peer ${senderId}`)
+          break
+        }
+        const boundSenderId = isHostMode && senderId ? ctx.clientIdToScoutId.get(senderId) : undefined
+        const boundSenderName = isHostMode && senderId ? ctx.clientIdToScoutName.get(senderId) : undefined
+        // Overwrite self-asserted sender metadata with Host-bound identity to prevent DM impersonation.
+        const dmMsg =
+          isHostMode && (boundSenderId || boundSenderName)
+            ? {
+                ...msg,
+                ...(boundSenderId ? { senderId: boundSenderId } : {}),
+                ...(boundSenderName ? { senderName: boundSenderName } : {})
+              }
+            : msg
+
         const myUserId =
           getSyncHostAdapters().identity.getIdentity()?.userId || ctx.getUserId?.() || ''
 
         // 目标是本地用户或者未指定目标时，通过适配器或回调投递至本地收件箱
-        if (!msg.targetId || msg.targetId === myUserId || (isHostMode && msg.targetId === 'host')) {
-          callbacks.onDirectMessageReceived?.(msg as any)
-          getSyncHostAdapters().notifications.onDirectMessageReceived?.(msg as any)
+        if (!dmMsg.targetId || dmMsg.targetId === myUserId || (isHostMode && dmMsg.targetId === 'host')) {
+          callbacks.onDirectMessageReceived?.(dmMsg as any)
+          getSyncHostAdapters().notifications.onDirectMessageReceived?.(dmMsg as any)
         }
 
         // Host 负责星型拓扑下的私信转发（严格遵守 SAS 门控）
         if (isHostMode) {
-          if (msg.targetId && msg.targetId !== myUserId && msg.targetId !== 'host') {
-            const targetClientIds = ctx.scoutIdToClientIds.get(msg.targetId)
+          if (dmMsg.targetId && dmMsg.targetId !== myUserId && dmMsg.targetId !== 'host') {
+            const targetClientIds = ctx.scoutIdToClientIds.get(dmMsg.targetId)
             let forwardedOrGated = false
             let rejected = false
 
@@ -537,7 +552,7 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
                 (targetClient.dc && targetClient.dc.readyState === 'open') ||
                 (targetClient.drainingVirtualDc && targetClient.drainingVirtualDc.readyState === 'open')
               ) {
-                void ctx.sendMessage(msg, cid).catch(() => {})
+                void ctx.sendMessage(dmMsg, cid).catch(() => {})
                 forwardedOrGated = true
               }
             }
@@ -550,15 +565,15 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
                   forwardToClient(cid, targetClient)
                 }
               }
-            } else if (msg.targetId !== senderId) {
-              const targetClient = ctx.clients.get(msg.targetId)
+            } else if (dmMsg.targetId !== senderId) {
+              const targetClient = ctx.clients.get(dmMsg.targetId)
               if (targetClient) {
-                forwardToClient(msg.targetId, targetClient)
+                forwardToClient(dmMsg.targetId, targetClient)
               }
             }
 
             if (!forwardedOrGated && !rejected) {
-              ctx.offlineMessages.enqueue(msg.targetId, msg)
+              ctx.offlineMessages.enqueue(dmMsg.targetId, dmMsg)
             }
           }
         }
@@ -566,6 +581,10 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
       }
 
       case 'TEAM_TAGS_UPDATE' as any: {
+        if (isHostMode && senderId && quarantinedSenders.has(senderId)) {
+          log.warn(`[WebRTC Host] Dropping TEAM_TAGS_UPDATE from quarantined conflicting peer ${senderId}`)
+          break
+        }
         const p = msg as Record<string, any>
         if (p.eventId && p.tag) {
           if (isHostMode) {
@@ -624,6 +643,10 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
       }
 
       case 'CUSTOM_FIELD_UPDATE' as any: {
+        if (isHostMode && senderId && quarantinedSenders.has(senderId)) {
+          log.warn(`[WebRTC Host] Dropping CUSTOM_FIELD_UPDATE from quarantined conflicting peer ${senderId}`)
+          break
+        }
         const p = msg as Record<string, any>
         if (p.field) {
           callbacks.onCustomFieldUpdateReceived?.(p.field, p.action, p.eventId)
@@ -671,6 +694,10 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
       }
 
       case 'ASSIGNMENT_UPDATE' as any: {
+        if (isHostMode && senderId && quarantinedSenders.has(senderId)) {
+          log.warn(`[WebRTC Host] Dropping ASSIGNMENT_UPDATE from quarantined conflicting peer ${senderId}`)
+          break
+        }
         const p = msg as Record<string, any>
         if (p.assignment) {
           callbacks.onAssignmentUpdateReceived?.(p.assignment)
@@ -705,6 +732,10 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
       }
 
       case 'PIT_SCOUT_UPDATE' as any: {
+        if (isHostMode && senderId && quarantinedSenders.has(senderId)) {
+          log.warn(`[WebRTC Host] Dropping PIT_SCOUT_UPDATE from quarantined conflicting peer ${senderId}`)
+          break
+        }
         const p = msg as Record<string, any>
         if (p.record) {
           if (isHostMode && p.record.eventId) {
@@ -735,6 +766,10 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
       }
 
       case 'PIT_SCOUT_BATCH_SYNC' as any: {
+        if (isHostMode && senderId && quarantinedSenders.has(senderId)) {
+          log.warn(`[WebRTC Host] Dropping PIT_SCOUT_BATCH_SYNC from quarantined conflicting peer ${senderId}`)
+          break
+        }
         const p = msg as Record<string, any>
         if (Array.isArray(p.records) && p.records.length > 0) {
           if (isHostMode) {
@@ -790,6 +825,10 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
       }
 
       case 'EVENT_METADATA':
+        if (isHostMode) {
+          log.warn(`[WebRTC Host Security] Ignored client-sent EVENT_METADATA from ${senderId}`)
+          break
+        }
         if (msg.event) {
           console.log(`[WebRTC] Received EVENT_METADATA for event ${msg.event.id} (${msg.event.name})`)
           callbacks.onEventMetadataReceived?.(msg.event)

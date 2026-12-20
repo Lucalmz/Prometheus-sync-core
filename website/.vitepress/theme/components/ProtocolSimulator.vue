@@ -815,7 +815,7 @@ onBeforeUnmount(() => {
   flex-wrap: nowrap;
   overflow-x: auto;
   gap: 6px;
-  border-bottom: 1px solid rgba(255, 255, 255, 0.09);
+  border-bottom: 1px solid var(--pm-border);
   scroll-snap-type: inline proximity;
   padding-bottom: 4px;
 }
@@ -838,7 +838,7 @@ onBeforeUnmount(() => {
 
 .pm-tab:hover {
   color: var(--pm-text-strong);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--pm-gold-soft);
 }
 
 .pm-tab:focus-visible {
@@ -857,8 +857,8 @@ onBeforeUnmount(() => {
   left: 0;
   height: 2px;
   border-radius: 999px;
-  background: linear-gradient(90deg, var(--pm-gold), var(--pm-cyan));
-  box-shadow: 0 0 12px rgba(251, 191, 36, 0.65);
+  background: var(--nexa-grad-a);
+  box-shadow: 0 0 10px rgba(28, 78, 255, 0.4);
   pointer-events: none;
   transition:
     transform 0.3s ease-out,
@@ -943,8 +943,8 @@ onBeforeUnmount(() => {
   overflow: hidden;
   padding: 7px 13px;
   border-radius: 10px;
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  background: rgba(7, 9, 14, 0.85);
+  border: 1px solid var(--pm-border);
+  background: var(--pm-surface-inset);
   color: var(--pm-text-muted);
   font-size: 0.82rem;
   font-weight: 600;
@@ -953,14 +953,14 @@ onBeforeUnmount(() => {
 }
 
 .pm-step-chip:hover {
-  border-color: rgba(56, 189, 248, 0.45);
+  border-color: var(--pm-gold);
   color: var(--pm-text-strong);
 }
 
 .pm-step-chip[aria-pressed='true'] {
-  border-color: rgba(251, 191, 36, 0.6);
-  background: rgba(251, 191, 36, 0.12);
-  color: var(--pm-gold-bright);
+  border-color: var(--pm-gold);
+  background: var(--pm-gold-soft);
+  color: var(--pm-gold);
 }
 
 .pm-step-chip.is-autoplay::after {
@@ -968,7 +968,7 @@ onBeforeUnmount(() => {
   position: absolute;
   inset: auto 0 0 0;
   height: 2px;
-  background: linear-gradient(90deg, var(--pm-gold), var(--pm-cyan));
+  background: var(--nexa-grad-a);
   transform-origin: 0 50%;
 }
 
@@ -1004,9 +1004,9 @@ onBeforeUnmount(() => {
   flex-direction: column;
   gap: 14px;
   padding: 18px;
-  border-radius: 13px;
-  background: rgba(6, 7, 11, 0.85);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 14px;
+  background: var(--pm-surface-inset);
+  border: 1px solid var(--pm-border);
 }
 
 .pm-sim-badges {
@@ -1047,9 +1047,9 @@ onBeforeUnmount(() => {
   font-size: 0.76rem;
   padding: 4px 10px;
   border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.32);
+  border: 1px solid var(--pm-border-strong);
   color: var(--pm-text-body);
-  background: rgba(255, 255, 255, 0.03);
+  background: var(--pm-surface-elevated);
 }
 
 .pm-route-strip {
@@ -1058,9 +1058,9 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 10px;
   padding: 10px 12px;
-  border-radius: 10px;
-  background: rgba(255, 255, 255, 0.025);
-  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
+  background: var(--pm-surface-elevated);
+  border: 1px solid var(--pm-border);
 }
 
 .pm-route-node {
@@ -1069,15 +1069,15 @@ onBeforeUnmount(() => {
   font-weight: 700;
   padding: 4px 8px;
   border-radius: 6px;
-  background: rgba(15, 18, 28, 0.95);
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  background: var(--pm-surface-inset);
+  border: 1px solid var(--pm-border-strong);
   color: var(--pm-text-strong);
   white-space: nowrap;
 }
 
 .pm-route-target {
-  border-color: rgba(251, 191, 36, 0.45);
-  color: var(--pm-gold-bright);
+  border-color: var(--pm-gold);
+  color: var(--pm-gold);
 }
 
 .pm-route-pipe {
@@ -1097,7 +1097,7 @@ onBeforeUnmount(() => {
   bottom: 4px;
   height: 2px;
   border-radius: 999px;
-  background: linear-gradient(90deg, rgba(56, 189, 248, 0.35), rgba(251, 191, 36, 0.7));
+  background: var(--nexa-grad-a);
 }
 
 .pm-route-label {
@@ -1115,7 +1115,7 @@ onBeforeUnmount(() => {
   height: 6px;
   border-radius: 999px;
   background: var(--pm-gold);
-  box-shadow: 0 0 10px rgba(251, 191, 36, 0.9);
+  box-shadow: 0 0 10px rgba(28, 78, 255, 0.7);
   opacity: 0;
 }
 
@@ -1152,9 +1152,9 @@ onBeforeUnmount(() => {
 .pm-wire-box {
   display: flex;
   flex-direction: column;
-  border-radius: 13px;
+  border-radius: 16px;
   overflow: hidden;
-  border: 1px solid rgba(148, 163, 184, 0.3);
+  border: 1px solid var(--pm-code-border);
   background: var(--pm-code-bg);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
 }
@@ -1165,8 +1165,8 @@ onBeforeUnmount(() => {
   justify-content: space-between;
   gap: 10px;
   padding: 9px 14px;
-  background: rgba(255, 255, 255, 0.025);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: var(--pm-code-chrome-bg);
+  border-bottom: 1px solid var(--pm-code-border);
 }
 
 .pm-wire-dots {
@@ -1195,7 +1195,7 @@ onBeforeUnmount(() => {
   font-family: var(--vp-font-family-mono);
   font-size: 0.75rem;
   font-weight: 700;
-  color: var(--pm-text-muted);
+  color: #aba0cf;
   margin-right: auto;
 }
 

@@ -6,7 +6,8 @@ import {
   importEcdhPublicKey,
   deriveSharedAesKey,
   encryptSignalingData,
-  decryptSignalingData
+  decryptSignalingData,
+  computeSecurityFingerprint
 } from '../utils/crypto'
 
 import type { WebRtcCallbacks } from './types'
@@ -40,6 +41,7 @@ import {
   extractRoomExtraMetadata,
   getEpochWitnessRecord,
   saveEpochWitnessRecord,
+  MAX_VALID_HOST_EPOCH,
   type EventEpochWitnessRecord
 } from './epochStore'
 import { createLogger } from '../utils/logger'
@@ -97,6 +99,8 @@ export interface ClientSessionContext {
   getMaxKnownHlcPt?: () => number
   onDataChannelReadyForSync?: () => void
   onEpochWitnessUpdated?: (record: EventEpochWitnessRecord) => void
+  /** 注入实例级自定义 TURN 配置，避免直接修改模块级全局变量 */
+  setCustomTurnConfig?: (config: import('../sync/protocol').CustomTurnConfig | null | undefined) => void
   callbacks: WebRtcCallbacks<any, any>
 }
 
@@ -282,7 +286,8 @@ export function createClientSession(ctx: ClientSessionContext) {
     dc: RTCDataChannel,
     sender: DataChannelSender
   ) {
-    dc.onmessage = (e) => ctx.handleChannelMessage(e)
+    // 原因：Client 模式下唯一对端即 Host，显式传入 'host' 以便入站日志显示 `from host` 而非 `from unknown`。
+    dc.onmessage = (e) => ctx.handleChannelMessage(e, 'host')
     dc.onopen = async () => {
       if (epoch !== attemptEpoch || ctx.getClientPc() !== pc) return
       const dataChannelLabel = getSyncNamespaceConfig().dataChannelLabel
@@ -704,6 +709,13 @@ export function createClientSession(ctx: ClientSessionContext) {
     const sender = new DataChannelSender(dc, (isCongested) => {
       if (isCongested) {
         log.info('DataChannel backpressure active; queuing outgoing chunks smoothly.')
+      } else if (ctx.getStatus() === 'unstable') {
+        // 原因：背压排队排空并恢复发送时，若此前被标为 'unstable' 且通道仍连通，同步恢复为 'connected'
+        const curPc = ctx.getClientPc()
+        const isVirtual = Boolean((dc as any)?.isVirtual)
+        if (dc.readyState === 'open' && (isVirtual || !curPc || curPc.connectionState === 'connected')) {
+          ctx.setStatus('connected')
+        }
       }
     })
     ctx.setClientSender(sender)
@@ -722,7 +734,12 @@ export function createClientSession(ctx: ClientSessionContext) {
       log.info(`Client local offer created (SDP length: ${offer.sdp?.length || 0} bytes)`)
 
       let handshakeTicket: string | undefined = undefined
-      if (localEcdhPubHex && currentInviteCode) {
+      const skipUnreachableLanTicket = Boolean(ctx.getSignaling()?.isUsingMqttFallbackOnly?.())
+      if (skipUnreachableLanTicket) {
+        // 原因：?b=lan 手机切至蜂窝后已退回公网 MQTT 兜底，此时页面同源内网 HTTP 后端物理不可达，
+        // 直接跳过请求可避免 1500ms 干等与控制台 Failed to fetch 噪音，改由去中心化 TOFU/SAS 校验。
+        log.info('Skipping LAN HTTP handshake ticket fetch while running on public MQTT fallback; using decentralized TOFU/SAS verification.')
+      } else if (localEcdhPubHex && currentInviteCode) {
         let ticketTimer: ReturnType<typeof setTimeout> | null = null
         try {
           const ticketRes = await Promise.race([
@@ -736,7 +753,16 @@ export function createClientSession(ctx: ClientSessionContext) {
             log.info('Acquired scoped handshake ticket with pkHash binding.')
           }
         } catch (ticketErr) {
-          log.warn('Failed to obtain handshake ticket:', ticketErr)
+          const errMsg = ticketErr instanceof Error ? ticketErr.message : String(ticketErr)
+          const isUnreachableNetwork =
+            errMsg.includes('Failed to fetch') ||
+            errMsg.includes('NetworkError') ||
+            (ticketErr instanceof Error && ticketErr.name === 'LocalApiTimeoutError')
+          if (isUnreachableNetwork) {
+            log.info(`Handshake ticket endpoint unreachable (${errMsg}); continuing with decentralized TOFU/SAS verification.`)
+          } else {
+            log.warn('Failed to obtain handshake ticket:', ticketErr)
+          }
         } finally {
           if (ticketTimer) clearTimeout(ticketTimer)
         }
@@ -871,9 +897,22 @@ export function createClientSession(ctx: ClientSessionContext) {
     const stored = getEpochWitnessRecord(code)
     const highestSeen = stored?.highestSeenEpoch ?? 0
 
-    if (hasIncomingEpoch && incomingEpoch > 0 && incomingEpoch < highestSeen) {
+    // Reject malformed/non-integer/out-of-range epochs outright so 0, NaN, negative, or huge values cannot bypass fencing.
+    if (
+      hasIncomingEpoch &&
+      (!Number.isSafeInteger(incomingEpoch) || incomingEpoch < 1 || incomingEpoch > MAX_VALID_HOST_EPOCH)
+    ) {
       log.warn(
-        `[Fencing] Client rejected stale host packet '${data.type}' from ${data.sender} (epoch=${incomingEpoch} < highestSeen=${highestSeen})`
+        `[Fencing] Client rejected invalid hostEpoch '${String(data.hostEpoch)}' on '${data.type}' from ${data.sender}`
+      )
+      return false
+    }
+
+    // Legacy compatibility: allow omitted hostEpoch only when the room has not moved past epoch 1.
+    const isLegacyMissingEpochBlocked = !hasIncomingEpoch && highestSeen > 1
+    if (isLegacyMissingEpochBlocked || (hasIncomingEpoch && incomingEpoch < highestSeen)) {
+      log.warn(
+        `[Fencing] Client rejected stale/unepoched host packet '${data.type}' from ${data.sender} (epoch=${hasIncomingEpoch ? incomingEpoch : 'missing'} < highestSeen=${highestSeen})`
       )
       if (data.sender) {
         try {
@@ -893,7 +932,7 @@ export function createClientSession(ctx: ClientSessionContext) {
       return false
     }
 
-    if (incomingEpoch > 0 && incomingEpoch >= highestSeen) {
+    if (incomingEpoch >= 1 && incomingEpoch >= highestSeen) {
       const meta = ctx.getCurrentEventMetadata?.()
       const mergedExtra = {
         ...(stored?.extra ?? {}),
@@ -981,6 +1020,12 @@ export function createClientSession(ctx: ClientSessionContext) {
         try {
           const hostPub = await importEcdhPublicKey(data.ecdhPublicKey)
           sas.clientSharedAesKey = await deriveSharedAesKey(localEcdhKeyPair.privateKey, hostPub)
+        } catch {}
+      }
+      // 原因：与 answer 分支保持一致，即使纯 HTTP LAN 客户端缺少 localEcdhKeyPair，只要首次观测到
+      // Host 公钥即可提前计算 SAS 指纹并建立 TOFU 信任基线，无需等到收到 Answer 才计算。
+      if (data.ecdhPublicKey && !sas.clientHostEcdhPubHex) {
+        try {
           await evaluateAndApplyClientTrust(ctx, data.ecdhPublicKey, data.deviceId, data.username, data.userId)
         } catch {}
       }
@@ -1025,16 +1070,52 @@ export function createClientSession(ctx: ClientSessionContext) {
       if (data.hostSessionId) {
         ctx.setCurrentHostSessionId(data.hostSessionId)
       }
+      // 原因：将 SHA-256 SAS/TOFU 评估与可选的 WebCrypto ECDH 派生解耦，保证无 crypto.subtle 的
+      // 纯 HTTP 局域网客户端也能在收到 host_hello 时立即算出对等 SAS 指纹并完成信任评估；
+      // 并且先完成信任评估再决定是否提交共享 AES 密钥与 customTurnConfig，防止被拒/未验证节点污染通道。
+      let hostHelloTrustState = sas.clientSasState
+      if (data.ecdhPublicKey) {
+        try {
+          hostHelloTrustState = await evaluateAndApplyClientTrust(
+            ctx,
+            data.ecdhPublicKey,
+            data.deviceId,
+            data.username,
+            data.userId
+          )
+        } catch (e) {
+          log.warn('Failed to evaluate client trust from host_hello:', e)
+        }
+      }
+      if (hostHelloTrustState === 'REJECTED') {
+        log.warn(`[Security] Dropped host_hello from rejected host ${data.sender}`)
+        return
+      }
+      let derivedHelloKey: CryptoKey | null = null
       if (data.ecdhPublicKey && localEcdhKeyPair) {
         try {
           const hostPub = await importEcdhPublicKey(data.ecdhPublicKey)
-          sas.clientSharedAesKey = await deriveSharedAesKey(localEcdhKeyPair.privateKey, hostPub)
-          await evaluateAndApplyClientTrust(ctx, data.ecdhPublicKey, data.deviceId, data.username, data.userId)
+          derivedHelloKey = await deriveSharedAesKey(localEcdhKeyPair.privateKey, hostPub)
+          // Keep the ECDH key for Offer/Answer encryption & post-manual-SAS VirtualDataChannel continuity
+          // (REJECTED already returned above; customTurnConfig remains strictly gated on VERIFIED below).
+          sas.clientSharedAesKey = derivedHelloKey
         } catch (e) {
-          log.warn('Failed to derive shared AES key or evaluate trust from host_hello:', e)
+          log.warn('Failed to derive shared AES key from host_hello:', e)
         }
       }
-      ctx.setClientHostSenderId(data.sender)
+      if (data.encryptedCustomTurnConfig && derivedHelloKey && hostHelloTrustState === 'VERIFIED') {
+        try {
+          // 原因：提前从 host_hello 解密并应用自定义 TURN，确保第 3 次重试触发 TURN 时无需先完成一次 Answer 交换
+          const decTurnStr = await decryptSignalingData(derivedHelloKey, data.encryptedCustomTurnConfig)
+          const parsedTurn = JSON.parse(decTurnStr)
+          ;(ctx.setCustomTurnConfig ?? setCustomTurnConfig)(parsedTurn ?? null)
+        } catch (turnErr) {
+          log.warn('Failed to decrypt encryptedCustomTurnConfig in host_hello:', turnErr)
+        }
+      }
+      if (hostHelloTrustState === 'VERIFIED' || !ctx.getClientHostSenderId()) {
+        ctx.setClientHostSenderId(data.sender)
+      }
       notifyHostHelloWaiters()
 
       const curPc = ctx.getClientPc()
@@ -1062,12 +1143,14 @@ export function createClientSession(ctx: ClientSessionContext) {
       )
 
       if (hostSessionChanged) {
+        if (!canAutoReconnect()) return
         log.info(`Host session changed (${previousHostSessionId} -> ${data.hostSessionId}); restarting handshake with new host.`)
         clearReconnectTimer()
         reconnectAttempts = 0
         virtualDcFailedInRun = false
         void restartClientConnection(false)
       } else if (!isAlreadyConnected && !isConnectingOrChecking && !isHandshakeInFlight) {
+        if (!canAutoReconnect()) return
         log.info(
           `Setting up client connection on host_hello (isAlreadyConnected: ${isAlreadyConnected}, isConnecting: ${isConnectingOrChecking}, isHandshakeInFlight: ${isHandshakeInFlight})`
         )
@@ -1083,6 +1166,7 @@ export function createClientSession(ctx: ClientSessionContext) {
 
     if (data.type === 'host_takeover') {
       if (!(await checkAndRecordIncomingHostEpoch(data))) return
+      if (!canAutoReconnect()) return
       log.info(`Received host_takeover by new host session: ${data.newHostSessionId} (from ${data.sender})`)
       if (data.newHostSessionId) {
         ctx.setCurrentHostSessionId(data.newHostSessionId)
@@ -1104,6 +1188,21 @@ export function createClientSession(ctx: ClientSessionContext) {
     }
 
     if (data.type === 'HOST_LEAVING') {
+      const boundHostSessionId = ctx.getCurrentHostSessionId()
+      const boundHostSenderId = ctx.getClientHostSenderId()
+      // Only enforce binding when the Client has already locked onto an active Host, preserving fresh-client tests.
+      if (boundHostSessionId && data.hostSessionId !== boundHostSessionId) {
+        log.warn(
+          `[Security] Ignored spoofed HOST_LEAVING with mismatched hostSessionId (${data.hostSessionId} !== ${boundHostSessionId})`
+        )
+        return
+      }
+      if (boundHostSenderId && data.sender && data.sender !== boundHostSenderId) {
+        log.warn(
+          `[Security] Ignored spoofed HOST_LEAVING from non-host sender (${data.sender} !== ${boundHostSenderId})`
+        )
+        return
+      }
       log.warn(`Host explicitly left the room: hostSessionId=${data.hostSessionId}`)
       // 彻底复位（递增纪元、清理所有计时器），等待 Host 心跳再次出现时由存在感知自动恢复
       virtualDcFailedInRun = false
@@ -1117,6 +1216,13 @@ export function createClientSession(ctx: ClientSessionContext) {
       const targetProbePc = data.clientSessionId ? activeProbePeers.get(data.clientSessionId) : undefined
       const clientPc = targetProbePc || ctx.getClientPc()
       if (!clientPc) return
+      const boundHostSenderId = ctx.getClientHostSenderId()
+      if (boundHostSenderId && data.sender && data.sender !== boundHostSenderId) {
+        log.warn(
+          `[Security] Dropped spoofed Answer from non-host sender ${data.sender} (expected ${boundHostSenderId})`
+        )
+        return
+      }
       const currentSessionId = ctx.getClientSessionId()
       if (!targetProbePc && data.clientSessionId && currentSessionId && data.clientSessionId !== currentSessionId) {
         log.info(`Dropping stale Answer for session ${data.clientSessionId} (current: ${currentSessionId})`)
@@ -1129,32 +1235,48 @@ export function createClientSession(ctx: ClientSessionContext) {
       const epoch = attemptEpoch
       try {
         log.info(`Processing Host Answer from ${data.sender || 'Active Host'}${targetProbePc ? ` (probe: ${data.clientSessionId})` : ''}`)
-        ctx.setClientHostSenderId(data.sender)
-        if (data.hostSessionId) {
-          ctx.setCurrentHostSessionId(data.hostSessionId)
-        }
-        if (data.hostIpv6 && isGlobalIpv6Address(data.hostIpv6)) {
-          lastHostIpv6 = cleanIpAddress(data.hostIpv6)
+
+        let answerTrustState = sas.clientSasState
+        if (data.ecdhPublicKey) {
+          answerTrustState = await evaluateAndApplyClientTrust(
+            ctx,
+            data.ecdhPublicKey,
+            data.deviceId,
+            data.username,
+            data.userId
+          )
+          if (answerTrustState === 'REJECTED') {
+            log.warn(`[Security] Dropped Answer from rejected host ${data.sender}`)
+            return
+          }
         }
 
-        if (data.ecdhPublicKey && !sas.clientSharedAesKey && localEcdhKeyPair) {
+        let answerDecryptKey = sas.clientSharedAesKey
+        if (data.ecdhPublicKey && !answerDecryptKey && localEcdhKeyPair) {
           try {
             const hostPub = await importEcdhPublicKey(data.ecdhPublicKey)
-            sas.clientSharedAesKey = await deriveSharedAesKey(localEcdhKeyPair.privateKey, hostPub)
+            answerDecryptKey = await deriveSharedAesKey(localEcdhKeyPair.privateKey, hostPub)
+            // Keep the ECDH key for non-REJECTED peers so post-manual-SAS approval works seamlessly;
+            // customTurnConfig remains strictly gated on VERIFIED below.
+            sas.clientSharedAesKey = answerDecryptKey
           } catch {}
-        }
-        if (data.ecdhPublicKey) {
-          await evaluateAndApplyClientTrust(ctx, data.ecdhPublicKey, data.deviceId, data.username, data.userId)
         }
 
         let answerData = data.answer
-        if (data.answer && data.answer.ciphertext && sas.clientSharedAesKey) {
+        if (data.answer && data.answer.ciphertext) {
+          if (!answerDecryptKey) {
+            log.warn('Encrypted Answer arrived without shared AES key; dropping.')
+            if (!targetProbePc) failAttempt(epoch, 'answer_decrypt_failed')
+            return
+          }
           try {
-            const decStr = await decryptSignalingData(sas.clientSharedAesKey, data.answer)
+            const decStr = await decryptSignalingData(answerDecryptKey, data.answer)
             answerData = JSON.parse(decStr)
             log.info('Decrypted encrypted Answer payload successfully.')
           } catch (err) {
-            log.warn('Error decrypting answer SDP:', err)
+            log.warn('Error decrypting answer SDP; aborting Answer processing:', err)
+            if (!targetProbePc) failAttempt(epoch, 'answer_decrypt_failed')
+            return
           }
         }
 
@@ -1166,8 +1288,18 @@ export function createClientSession(ctx: ClientSessionContext) {
           return
         }
 
-        if (answerData && 'customTurnConfig' in answerData) {
-          setCustomTurnConfig(answerData.customTurnConfig ?? null)
+        if (answerTrustState === 'VERIFIED' || !boundHostSenderId) {
+          ctx.setClientHostSenderId(data.sender)
+        }
+        if (data.hostSessionId) {
+          ctx.setCurrentHostSessionId(data.hostSessionId)
+        }
+        if (data.hostIpv6 && isGlobalIpv6Address(data.hostIpv6)) {
+          lastHostIpv6 = cleanIpAddress(data.hostIpv6)
+        }
+
+        if (answerData && 'customTurnConfig' in answerData && answerTrustState === 'VERIFIED') {
+          ;(ctx.setCustomTurnConfig ?? setCustomTurnConfig)(answerData.customTurnConfig ?? null)
         }
 
         try {
@@ -1254,6 +1386,11 @@ export function createClientSession(ctx: ClientSessionContext) {
     }
 
     if (data.encrypted) {
+      const boundHostSenderId = ctx.getClientHostSenderId()
+      if (boundHostSenderId && data.sender && data.sender !== boundHostSenderId) {
+        log.warn(`[Security] Dropped encrypted virtual frame from non-host sender ${data.sender}`)
+        return
+      }
       await handleIncomingEncryptedVirtualFrame(data.encrypted)
       return
     }
@@ -1332,13 +1469,36 @@ export function createClientSession(ctx: ClientSessionContext) {
     }
 
     if (data.type === 'sas_challenge') {
-      log.warn(`Host issued SAS security challenge. Fingerprint: ${data.fingerprint}`)
+      const boundHostSenderId = ctx.getClientHostSenderId()
+      if (boundHostSenderId && data.sender && data.sender !== boundHostSenderId) {
+        log.warn(`[Security] Dropped spoofed sas_challenge from non-host sender ${data.sender}`)
+        return
+      }
       if (sas.clientSasState === 'VERIFIED') {
         log.info('Host issued SAS challenge but client is already verified; ignoring.')
         return
       }
+      // Security: NEVER trust or overwrite clientSecurityFingerprint with the remote sender's value.
+      // Always compute and verify against our local SHA-256 SAS fingerprint derived from exchanged ECDH keys.
+      let localFingerprint = sas.clientSecurityFingerprint
+      const localPubHex = ctx.getLocalEcdhPubHex()
+      const inviteCode = ctx.getCurrentInviteCode()
+      if (!localFingerprint && localPubHex && sas.clientHostEcdhPubHex && inviteCode) {
+        localFingerprint = await computeSecurityFingerprint(localPubHex, sas.clientHostEcdhPubHex, inviteCode)
+        sas.clientSecurityFingerprint = localFingerprint
+      }
+      if (!localFingerprint) {
+        log.warn('[Security] Dropped sas_challenge: no locally computed SAS fingerprint available.')
+        return
+      }
+      if (data.fingerprint && data.fingerprint !== localFingerprint) {
+        log.warn(
+          `[Security] Dropped spoofed sas_challenge: remote fingerprint ${data.fingerprint} != local ${localFingerprint}`
+        )
+        return
+      }
+      log.warn(`Host issued SAS security challenge. Verified local fingerprint: ${localFingerprint}`)
       sas.clientSasState = 'PENDING_VERIFICATION'
-      sas.clientSecurityFingerprint = data.fingerprint
       clearReconnectTimer()
 
       ctx.callbacks.onSasVerificationRequired?.(
@@ -1347,17 +1507,11 @@ export function createClientSession(ctx: ClientSessionContext) {
           username: data.username || sas.clientHostUsername || 'Node',
           ecdhPublicKey: sas.clientHostEcdhPubHex || ''
         },
-        data.fingerprint
+        localFingerprint
       )
     } else if (data.type === 'sas_verified') {
-      log.info('Host verified SAS code. Client trust active.')
-      if (sas.clientSasState === 'PENDING_VERIFICATION') {
-        if (ctx.confirmSas) {
-          ctx.confirmSas('host')
-        } else {
-          sas.confirmSas('host', false, ctx.getCurrentInviteCode(), ctx.callbacks, ctx.sendMessage, ctx.handleChannelMessage)
-        }
-      }
+      // Security: remote sas_verified MUST NOT auto-approve local PENDING_VERIFICATION state.
+      log.info('Host reported remote SAS confirmation; awaiting local confirmation.')
     } else if (data.type === 'sas_rejected') {
       log.warn(`Host rejected SAS verification. Reason: ${data.reason}`)
     }

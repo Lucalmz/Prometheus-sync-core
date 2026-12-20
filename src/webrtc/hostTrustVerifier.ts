@@ -37,35 +37,73 @@ export async function deriveHostPeerSharedKeyAndSas(
   const currentInviteCode = ctx.getCurrentInviteCode()
   const sas = ctx.sas
 
-  if (data.ecdhPublicKey && localEcdhKeyPair) {
+  const prevSasState = sas.clientSasStates.get(sender)
+  const prevPubHex = sas.clientEcdhPubHexes.get(sender)
+  const prevFingerprint = sas.clientFingerprints.get(sender)
+
+  if (!data.ecdhPublicKey) return
+
+  // 先行记录对端宣告的公钥：即使对端处于非安全 HTTP LAN 环境（传入由 SHA-256 拼接的确定性降级公钥，
+  // 并非合法 P-256 椭圆曲线点），SAS 指纹比对与 TOFU 密钥轮换检测依然依赖此字段。
+  sas.clientEcdhPubHexes.set(sender, data.ecdhPublicKey)
+
+  // Phase 1: 可选的 WebCrypto ECDH 共享 AES-GCM 密钥派生
+  // 原因：在纯 HTTP 局域网非安全上下文中（如 http://192.168.x.x:8080），浏览器禁用 crypto.subtle，
+  // 手机端会回退使用 deriveFallbackPublicKeyHex 拼接出的非曲线点公钥且 localEcdhKeyPair 为 null；
+  // 此时 Host 端 importEcdhPublicKey 会抛出 DOMException，必须吞掉异常并清理可能残留的旧共享密钥
+  // （避免后续用旧密钥加密 Answer SDP 导致无 WebCrypto 的手机端无法解密），同时绝不能中断 Phase 2 的 SAS 计算！
+  if (localEcdhKeyPair) {
     try {
       const clientPub = await importEcdhPublicKey(data.ecdhPublicKey)
       const sharedKey = await deriveSharedAesKey(localEcdhKeyPair.privateKey, clientPub)
       sas.clientSharedKeys.set(sender, sharedKey)
-      sas.clientEcdhPubHexes.set(sender, data.ecdhPublicKey)
-      if (localEcdhPubHex && currentInviteCode) {
-        const fingerprint = await computeSecurityFingerprint(localEcdhPubHex, data.ecdhPublicKey, currentInviteCode)
-        sas.clientFingerprints.set(sender, fingerprint)
-        log.info(`Computed SAS Fingerprint for ${sender}: ${fingerprint}`)
+    } catch (err) {
+      sas.clientSharedKeys.delete(sender)
+      const errMsg = err instanceof Error ? `${err.name}: ${err.message}` : String(err)
+      log.info(
+        `ECDH AES key derivation skipped for ${sender} (${errMsg}); proceeding with plaintext signaling and SHA-256 SAS verification.`
+      )
+    }
+  } else {
+    sas.clientSharedKeys.delete(sender)
+  }
 
-        const candidateUserId = data.userId || 'unknown'
-        const verifiedSasPrefix = getSyncNamespaceConfig().storageKeys.verifiedSasPrefix
-        const storageKey = `${verifiedSasPrefix}${currentInviteCode}_${candidateUserId}_${data.ecdhPublicKey}`
-        const pubKeyStorageKey = `${verifiedSasPrefix}${currentInviteCode}_${data.ecdhPublicKey}`
-        let storedSas: string | null = null
-        try {
-          storedSas = localStorage.getItem(pubKeyStorageKey) || localStorage.getItem(storageKey)
-        } catch {}
+  // Phase 2: 独立的纯 SHA-256 SAS 安全指纹计算与信任门禁初始化
+  // 原因：computeSecurityFingerprint 内部自带纯 JS SHA-256 降级，不依赖 P-256 曲线点或 crypto.subtle，
+  // 因此只要双端各自持有对方公开 hex 与 inviteCode，即可算出完全一致的 SAS 指纹，消除 Host 侧 SAS: undefined。
+  if (localEcdhPubHex && currentInviteCode) {
+    try {
+      const fingerprint = await computeSecurityFingerprint(localEcdhPubHex, data.ecdhPublicKey, currentInviteCode)
+      sas.clientFingerprints.set(sender, fingerprint)
+      log.info(`Computed SAS Fingerprint for ${sender}: ${fingerprint}`)
 
-        if (storedSas && storedSas === fingerprint) {
-          log.info(`Peer ${sender} (${candidateUserId}) already verified in past session. Auto-approving SAS.`)
-          sas.clientSasStates.set(sender, 'VERIFIED')
-        } else {
-          sas.clientSasStates.set(sender, 'PENDING_VERIFICATION')
-        }
+      const candidateUserId = data.userId || 'unknown'
+      const verifiedSasPrefix = getSyncNamespaceConfig().storageKeys.verifiedSasPrefix
+      const storageKey = `${verifiedSasPrefix}${currentInviteCode}_${candidateUserId}_${data.ecdhPublicKey}`
+      const pubKeyStorageKey = `${verifiedSasPrefix}${currentInviteCode}_${data.ecdhPublicKey}`
+      let storedSas: string | null = null
+      try {
+        storedSas = localStorage.getItem(pubKeyStorageKey) || localStorage.getItem(storageKey)
+      } catch {}
+
+      // 原因：在 VirtualDataChannel 存活期间，Client 后台会定期发起原生 P2P 重连探测（同 sender 同公钥）。
+      // 若该 peer 已在本会话通过 TOFU / 票据校验并处于 'VERIFIED'（无手工 localStorage SAS 记录），
+      // 直接覆写回 'PENDING_VERIFICATION' 会导致同一 sender 的 VirtualDataChannel 在异步核验完成前或
+      // 探测提前返回时被 SAS 门禁误杀并丢弃心跳 PONG，造成虚拟通道静默断联。因此同公钥同指纹沿用 VERIFIED。
+      const isSameSessionAlreadyVerified =
+        prevSasState === 'VERIFIED' &&
+        Boolean(prevPubHex) &&
+        prevPubHex!.toLowerCase() === String(data.ecdhPublicKey).toLowerCase() &&
+        (!prevFingerprint || prevFingerprint === fingerprint)
+
+      if ((storedSas && storedSas === fingerprint) || isSameSessionAlreadyVerified) {
+        log.info(`Peer ${sender} (${candidateUserId}) already verified in past/current session. Auto-approving SAS.`)
+        sas.clientSasStates.set(sender, 'VERIFIED')
+      } else {
+        sas.clientSasStates.set(sender, 'PENDING_VERIFICATION')
       }
     } catch (err) {
-      log.warn(`Failed to derive shared AES key or compute SAS for ${sender}:`, err)
+      log.warn(`Failed to compute SAS fingerprint for ${sender}:`, err)
     }
   }
 }
@@ -78,7 +116,8 @@ export async function verifyAndEvaluateHostPeerTrust(
   ctx: HostSessionContext,
   sender: string,
   data: any,
-  offerData: any
+  offerData: any,
+  options?: { prevPubHex?: string; hadExistingClient?: boolean }
 ): Promise<boolean> {
   const signaling = ctx.getSignaling()
   const hostSessionId = ctx.getHostSessionId()
@@ -170,7 +209,33 @@ export async function verifyAndEvaluateHostPeerTrust(
   // TOFU Peer Trust Evaluation
   if (data.ecdhPublicKey) {
     const clientDeviceId = offerData?.deviceId || data.deviceId || 'device_default'
-    if (clientDeviceId && clientDeviceId !== 'device_default') {
+    const isTicketVerified = Boolean(verifiedUser)
+    const effectiveUserId = verifiedUser?.userId || offerData?.userId || data.userId || ''
+    const effectiveUsername = verifiedUser?.username || offerData?.username || data.username || sender
+
+    // Capture prior public key before deriveHostPeerSharedKeyAndSas overwrote clientEcdhPubHexes
+    // so in-session key flapping is actually detectable.
+    const priorPubHex = options?.prevPubHex
+    const hadExistingClient = options?.hadExistingClient ?? clients.has(sender)
+    const isFlapping = Boolean(
+      hadExistingClient &&
+      priorPubHex &&
+      priorPubHex.toLowerCase() !== String(data.ecdhPublicKey).toLowerCase()
+    )
+
+    const trustEval = await trustAdapter.evaluatePeerKeyTrust({
+      eventId: currentInviteCode || 'default_event',
+      userId: effectiveUserId,
+      username: effectiveUsername,
+      deviceId: clientDeviceId,
+      publicKeyHex: data.ecdhPublicKey,
+      isInSessionFlapping: isFlapping
+    })
+
+    // Only tear down superseded sessions for the same deviceId AFTER trust verification passes,
+    // preventing an unauthenticated attacker from DoS-evicting a legitimate peer by copying its deviceId.
+    const cleanupSupersededDeviceSessions = () => {
+      if (!clientDeviceId || clientDeviceId === 'device_default') return
       for (const [oldSender, recordedDevId] of Array.from(sas.clientDeviceIds.entries())) {
         if (oldSender !== sender && recordedDevId === clientDeviceId) {
           log.info(`Cleaning up superseded session ${oldSender} for same deviceId ${clientDeviceId} (new sender: ${sender})`)
@@ -203,32 +268,10 @@ export async function verifyAndEvaluateHostPeerTrust(
         }
       }
     }
-    sas.clientDeviceIds.set(sender, clientDeviceId)
-    const isTicketVerified = Boolean(verifiedUser)
-    const effectiveUserId = verifiedUser?.userId || offerData?.userId || data.userId || ''
-    const effectiveUsername = verifiedUser?.username || offerData?.username || data.username || sender
-
-    sas.clientVerifiedIdentities.set(sender, {
-      userId: effectiveUserId,
-      username: effectiveUsername,
-      ecdhPublicKey: data.ecdhPublicKey
-    })
-
-    const isFlapping =
-      clients.has(sender) &&
-      sas.clientEcdhPubHexes.has(sender) &&
-      sas.clientEcdhPubHexes.get(sender) !== data.ecdhPublicKey
-
-    const trustEval = await trustAdapter.evaluatePeerKeyTrust({
-      eventId: currentInviteCode || 'default_event',
-      userId: effectiveUserId,
-      username: effectiveUsername,
-      deviceId: clientDeviceId,
-      publicKeyHex: data.ecdhPublicKey,
-      isInSessionFlapping: isFlapping
-    })
 
     const bindVerifiedPeerIdentity = () => {
+      cleanupSupersededDeviceSessions()
+      sas.clientDeviceIds.set(sender, clientDeviceId)
       sas.clientVerifiedIdentities.set(sender, {
         userId: effectiveUserId,
         username: effectiveUsername,
@@ -257,6 +300,16 @@ export async function verifyAndEvaluateHostPeerTrust(
           ctx.callbacks.onScoutTransportInfoChanged?.(effectiveUserId, info)
         }
       }
+    }
+
+    // Record candidate device/identity metadata for pending manual SAS verification (never before ticket/CRITICAL rejection).
+    const recordPendingPeerMetadata = () => {
+      sas.clientDeviceIds.set(sender, clientDeviceId)
+      sas.clientVerifiedIdentities.set(sender, {
+        userId: effectiveUserId,
+        username: effectiveUsername,
+        ecdhPublicKey: data.ecdhPublicKey
+      })
     }
 
     if (trustEval.status === 'TRUSTED_MATCH') {
@@ -302,6 +355,7 @@ export async function verifyAndEvaluateHostPeerTrust(
       }
     } else if (trustEval.status === 'MULTI_USER_DEVICE_SWITCH') {
       log.warn(`[WebRTC Host Security ALERT] ${trustEval.message}`)
+      recordPendingPeerMetadata()
       const isAlreadyPending = sas.sasTimeoutTimers.has(sender)
       sas.clientSasStates.set(sender, 'PENDING_VERIFICATION')
       const fingerprint = sas.clientFingerprints.get(sender)
@@ -334,6 +388,7 @@ export async function verifyAndEvaluateHostPeerTrust(
         return false
       } else {
         log.warn(`[WebRTC Host Security NOTICE] ${trustEval.message}`)
+        recordPendingPeerMetadata()
         const isAlreadyPending = sas.sasTimeoutTimers.has(sender)
         sas.clientSasStates.set(sender, 'PENDING_VERIFICATION')
         const fingerprint = sas.clientFingerprints.get(sender)
@@ -365,6 +420,16 @@ export async function verifyAndEvaluateHostPeerTrust(
   } else if (typeof process !== 'undefined' && process.env?.NODE_ENV === 'test' && !data.requireEcdh) {
     // 在测试环境下兼容未模拟 ECDH 的基础业务流程测试
     sas.clientSasStates.set(sender, 'VERIFIED')
+    const pendingOut = sas.hostPendingOutgoing.get(sender) || []
+    sas.hostPendingOutgoing.delete(sender)
+    for (const item of pendingOut) {
+      ctx.sendMessage(item.msg, item.targetId)
+    }
+    const pendingIn = sas.hostPendingIncoming.get(sender) || []
+    sas.hostPendingIncoming.delete(sender)
+    for (const item of pendingIn) {
+      ctx.handleChannelMessage(item.ev, item.senderId)
+    }
     return true
   } else {
     log.warn(`Dropping offer from ${sender}: missing mandatory ecdhPublicKey.`)

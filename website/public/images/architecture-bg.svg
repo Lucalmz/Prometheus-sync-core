@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1920 1080" preserveAspectRatio="xMidYMid slice">
+  <defs>
+    <radialGradient id="wash-blue" cx="24%" cy="58%" r="48%">
+      <stop offset="0%" stop-color="#1C4EFF" stop-opacity="0.14"/>
+      <stop offset="55%" stop-color="#6E8FFF" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="wash-violet" cx="62%" cy="42%" r="50%">
+      <stop offset="0%" stop-color="#C86FFF" stop-opacity="0.16"/>
+      <stop offset="55%" stop-color="#BDAEE7" stop-opacity="0.07"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="wash-amber" cx="84%" cy="82%" r="42%">
+      <stop offset="0%" stop-color="#FE881B" stop-opacity="0.11"/>
+      <stop offset="60%" stop-color="#FFD699" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="base-mist" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="48%" stop-color="#F7F5FF"/>
+      <stop offset="100%" stop-color="#F2EEFF"/>
+    </linearGradient>
+  </defs>
+  <rect width="1920" height="1080" fill="url(#base-mist)"/>
+  <rect width="1920" height="1080" fill="url(#wash-blue)"/>
+  <rect width="1920" height="1080" fill="url(#wash-violet)"/>
+  <rect width="1920" height="1080" fill="url(#wash-amber)"/>
+</svg>

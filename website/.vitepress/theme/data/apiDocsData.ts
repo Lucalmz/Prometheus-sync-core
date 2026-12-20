@@ -103,7 +103,7 @@ export const DOC_PAGES: DocPage[] = [
     id: 'ai-guide',
     groupId: 'start',
     title: 'Overview & AI Guide',
-    module: 'prometheus-sync@0.1.1',
+    module: 'prometheus-sync@0.2.0',
     lead: 'Copy or download this pure-English Markdown spec and paste it directly into any AI coding assistant to generate accurate prometheus-sync integrations without hallucinated APIs.',
     isAiHome: true,
     sections: []
@@ -271,7 +271,7 @@ crdt.store.addTableListener('records', () => {
           { name: 'namespace', type: 'string', required: true, description: 'Logical app namespace identifier.' },
           { name: 'clientIdPrefix', type: 'string', required: true, description: 'Prefix for generated MQTT client identifiers.' },
           { name: 'topicPrefix', type: 'string', required: true, description: 'Base MQTT signaling topic path (default "${ns}/signal").' },
-          { name: 'topicHashSuffix', type: 'string', required: true, description: 'Suffix appended prior to SHA-256 room topic hashing.' },
+          { name: 'topicHashSuffix', type: 'string', required: true, description: 'Domain suffix mixed into PBKDF2-HMAC-SHA256 topic-v2 derivation (deriveSignalingTopicHash).' },
           { name: 'pbkdf2Salt', type: 'string', required: true, description: 'Salt used when deriving signaling HMAC keys via PBKDF2.' },
           { name: 'hkdfSalt', type: 'string', required: true, description: 'Salt used by HKDF key derivation.' },
           { name: 'ecdhFallbackSeedPrefix', type: 'string', required: true, description: 'Seed prefix when falling back from SubtleCrypto.' },
@@ -472,7 +472,7 @@ type TransportType = 'ipv6_p2p' | 'lan_p2p' | 'nat_p2p' | 'relay' | 'unknown'`,
         heading: 'SignalingChannel & discoverRoomWitness',
         kind: 'class',
         signature: 'class SignalingChannel | function discoverRoomWitness(params: RoomDiscoveryParams): Promise<RoomDiscoveryResult>',
-        summary: 'Handles HMAC-signed envelopes, NonceLruCache replay rejection, retained epoch_beacon updates, and pre-join witness discovery.'
+        summary: 'Handles PBKDF2-HMAC topic-v2 hashing, fail-closed HMAC envelopes, mandatory nonce/timestamp NonceLruCache replay rejection, retained epoch_beacon validation, and pre-join witness discovery.'
       }
     ]
   },
@@ -499,8 +499,8 @@ type TransportType = 'ipv6_p2p' | 'lan_p2p' | 'nat_p2p' | 'relay' | 'unknown'`,
         id: 'epochStore',
         heading: 'createHostElectionController & epochStore',
         kind: 'function',
-        signature: 'createHostElectionController(deps) | getEpochWitnessRecord | getHighestSeenEpoch | saveEpochWitnessRecord',
-        summary: 'Coordinates startup probe windows, retained epoch beacons, standby demotion, and graceful HOST_LEAVING transitions.',
+        signature: 'createHostElectionController(deps) | MAX_VALID_HOST_EPOCH | getEpochWitnessRecord | getHighestSeenEpoch | saveEpochWitnessRecord',
+        summary: 'Coordinates startup probe windows, retained epoch beacons, standby demotion, Sybil-deduplicated witness clocks, bounded epoch fencing, and graceful HOST_LEAVING transitions.',
         notes: [
           'Utility guards: extractRoomExtraMetadata, isPlaceholderEventId, isPlaceholderHostUserId.'
         ]
@@ -531,7 +531,7 @@ type TransportType = 'ipv6_p2p' | 'lan_p2p' | 'nat_p2p' | 'relay' | 'unknown'`,
         heading: 'VirtualDataChannel & setupSelfHealing',
         kind: 'class',
         signature: 'class VirtualDataChannel | function setupSelfHealing(options: SelfHealingOptions): { dispose: () => void }',
-        summary: 'VirtualDataChannel encrypts traffic with AES-256-GCM over signaling when UDP fails, draining back seamlessly once native SCTP opens. setupSelfHealing hooks online and visibilitychange with debounce throttling.'
+        summary: 'VirtualDataChannel encrypts traffic with AES-256-GCM over signaling when UDP fails, enforcing direction tags (c2h/h2c), sliding-window sequence numbers, and IV replay protection while draining back seamlessly once native SCTP opens. setupSelfHealing hooks online and visibilitychange with debounce throttling and disposed guards.'
       }
     ]
   },
@@ -618,7 +618,7 @@ type TransportType = 'ipv6_p2p' | 'lan_p2p' | 'nat_p2p' | 'relay' | 'unknown'`,
         heading: 'UTF-8 safe chunking',
         kind: 'function',
         signature: 'function encodeCrdtSyncFrames(...) | function createCrdtChunkReassembler(ttlMs = 30_000)',
-        summary: 'Splits large CRDT payloads into chunks sized safely below CRDT_MAX_FRAME_BYTES and reassembles out-of-order deliveries with TTL garbage collection.',
+        summary: 'Splits large CRDT payloads into chunks sized safely below CRDT_MAX_FRAME_BYTES and reassembles out-of-order deliveries with peerScope isolation, strict integer/byte bounds, and TTL garbage collection.',
         table: {
           headers: ['Constant', 'Value', 'Purpose'],
           rows: [
@@ -710,8 +710,8 @@ type TransportType = 'ipv6_p2p' | 'lan_p2p' | 'nat_p2p' | 'relay' | 'unknown'`,
         id: 'crypto',
         heading: 'Crypto & anti-replay primitives',
         kind: 'function',
-        signature: 'NonceLruCache | sha256Hex | deriveHmacKey | signSignalingPayload | verifySignalingPayload',
-        summary: 'Provides full ECDH P-256, AES-GCM, ECDSA, and HMAC-SHA256 support alongside pureJsSha256, pureJsHmacSha256Bytes, and pureJsPbkdf2Sha256 when crypto.subtle is unavailable.',
+        signature: 'NonceLruCache | sha256Hex | deriveHmacKey | deriveSignalingTopicHash | signSignalingPayload | verifySignalingPayload',
+        summary: 'Provides full ECDH P-256, AES-GCM (CSPRNG-enforced IVs), ECDSA, fail-closed HMAC-SHA256, and Wire Protocol v2 PBKDF2-HMAC topic derivation alongside pureJsSha256, pureJsHmacSha256Bytes, and pureJsPbkdf2Sha256 when crypto.subtle is unavailable.',
         notes: [
           'ECDH & SAS: generateEcdhKeyPair, exportEcdhPublicKey, importEcdhPublicKey, deriveSharedAesKey, encryptSignalingData, decryptSignalingData, computeSecurityFingerprint.',
           'ECDSA: generateEcdsaKeyPair, exportEcdsaPublicKey, importEcdsaPublicKey, signDataEcdsa, verifyDataEcdsa.'

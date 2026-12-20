@@ -48,9 +48,10 @@ export async function handleChannelIdentityAndTakeoverMessage(
       }
       if (!username || !userId) return true
 
-      // 30s Cooldown check
+      // 30s Cooldown check (case-insensitive so attackers cannot bypass rate limits by toggling casing)
+      const cooldownKey = username.trim().toLowerCase()
       const now = Date.now()
-      const lastReq = ctx.takeoverCooldowns.get(username) || 0
+      const lastReq = ctx.takeoverCooldowns.get(cooldownKey) || 0
       if (now - lastReq < 30000) {
         console.warn(`[WebRTC Host] Takeover request rate limited for "${username}"`)
         ctx.sendMessage(
@@ -65,7 +66,7 @@ export async function handleChannelIdentityAndTakeoverMessage(
         )
         return true
       }
-      ctx.takeoverCooldowns.set(username, now)
+      ctx.takeoverCooldowns.set(cooldownKey, now)
 
       const clientIds = ctx.scoutIdToClientIds.get(userId)
       const oldClientId = clientIds ? Array.from(clientIds).find((cid) => cid !== senderId) : undefined
@@ -111,20 +112,22 @@ export async function handleChannelIdentityAndTakeoverMessage(
     case 'TAKEOVER_DECISION': {
       if (!isHostMode || !senderId) return true
       const username = msg.username
-      const boundUserId = senderId ? ctx.clientIdToScoutId.get(senderId) : undefined
 
-      let pendingKey: string | undefined = boundUserId
-      let pending = boundUserId ? ctx.pendingTakeovers.get(boundUserId) : undefined
-      if (!pending) {
-        for (const [key, p] of ctx.pendingTakeovers.entries()) {
-          if ((username && p.username.toLowerCase() === username.toLowerCase()) || p.oldClientId === senderId) {
-            pending = p
-            pendingKey = key
-            break
-          }
+      // Security: ONLY the original challenged socket (pending.oldClientId === senderId) may decide a takeover;
+      // matching by username/userId alone lets the requester self-approve and kick the legitimate session.
+      let pendingKey: string | undefined
+      let pending: { newClientId: string; oldClientId?: string; username: string; timeoutTimer: any } | undefined
+      for (const [key, p] of ctx.pendingTakeovers.entries()) {
+        if (p.oldClientId && p.oldClientId === senderId) {
+          pending = p
+          pendingKey = key
+          break
         }
       }
-      if (!pending || !pendingKey) return true
+      if (!pending || !pendingKey) {
+        console.warn(`[WebRTC Host Security] Ignored unauthorized TAKEOVER_DECISION from ${senderId} for "${username || ''}"`)
+        return true
+      }
 
       const targetUserId = pendingKey
 
@@ -150,6 +153,10 @@ export async function handleChannelIdentityAndTakeoverMessage(
     }
 
     case 'SESSION_CONFLICT':
+      if (isHostMode) {
+        console.warn(`[WebRTC Host Security] Ignored client-sent SESSION_CONFLICT from ${senderId}`)
+        return true
+      }
       callbacks.onSessionConflict?.(
         msg.conflictingUsername,
         msg.conflictingUserId,
@@ -160,23 +167,106 @@ export async function handleChannelIdentityAndTakeoverMessage(
       return true
 
     case 'TAKEOVER_PROMPT':
+      if (isHostMode) {
+        console.warn(`[WebRTC Host Security] Ignored client-sent TAKEOVER_PROMPT from ${senderId}`)
+        return true
+      }
       callbacks.onTakeoverPrompt?.(msg.requesterUsername, msg.timeoutSeconds)
       return true
 
     case 'TAKEOVER_SUCCESS':
+      if (isHostMode) {
+        console.warn(`[WebRTC Host Security] Ignored client-sent TAKEOVER_SUCCESS from ${senderId}`)
+        return true
+      }
       console.log('[WebRTC] Session takeover was successful!')
       callbacks.onTakeoverSuccess?.()
       return true
 
     case 'SESSION_KICKED':
+      if (isHostMode) {
+        console.warn(`[WebRTC Host Security] Ignored client-sent SESSION_KICKED from ${senderId}`)
+        return true
+      }
       console.warn(`[WebRTC] Session kicked by host. Reason: ${msg.reason}`)
       callbacks.onSessionKicked?.(msg.reason)
-      ctx.closeClient()
+      // 原因：仅 closeClient() 而不标记显式关闭并关停 SignalingChannel 时，Host 每 3 秒广播的 host_heartbeat
+      // 会触发 maybeRecoverOnHostPresence() 将已被踢出的客户端自动复活重连。优先调用 kickClient() 彻底退出房间。
+      if (ctx.kickClient) {
+        ctx.kickClient()
+      } else {
+        ctx.closeClient()
+      }
       ctx.setStatus('offline')
       return true
 
     case 'IDENTITY_MIGRATION':
       if (msg.eventId && msg.oldScoutId && msg.newScoutId && msg.newScoutName) {
+        if (isHostMode && senderId) {
+          const boundScoutId = ctx.clientIdToScoutId.get(senderId)
+          // Security: refuse migrating an oldScoutId that does not belong to this sender.
+          if (boundScoutId && msg.oldScoutId !== boundScoutId) {
+            console.warn(
+              `[WebRTC Host Security] Rejected IDENTITY_MIGRATION from ${senderId}: oldScoutId=${msg.oldScoutId} != bound=${boundScoutId}`
+            )
+            return true
+          }
+          const hostIdentity = getSyncHostAdapters().identity.getIdentity()
+          const hostUserId = hostIdentity?.userId || ctx.getUserId?.() || ''
+          const hostUsername = hostIdentity?.username || ctx.getUsername?.() || ''
+          const hasOtherActivePeer = (uid: string): boolean => {
+            const set = ctx.scoutIdToClientIds.get(uid)
+            if (!set) return false
+            for (const cid of set) {
+              if (cid !== senderId) {
+                const peer = ctx.clients.get(cid)
+                if (peer && peer.dc && peer.dc.readyState === 'open') return true
+              }
+            }
+            return false
+          }
+          if (
+            (hostUserId && (msg.oldScoutId === hostUserId || msg.newScoutId === hostUserId)) ||
+            hasOtherActivePeer(msg.oldScoutId) ||
+            hasOtherActivePeer(msg.newScoutId)
+          ) {
+            console.warn(
+              `[WebRTC Host Security] Rejected IDENTITY_MIGRATION from ${senderId}: target/source user belongs to Host or another active peer`
+            )
+            return true
+          }
+          const normalizedNewName = String(msg.newScoutName).trim().toLowerCase()
+          let hasNameCollision = Boolean(
+            hostUsername &&
+            hostUserId !== msg.newScoutId &&
+            hostUsername.trim().toLowerCase() === normalizedNewName
+          )
+          if (!hasNameCollision) {
+            for (const [otherUid, otherCids] of ctx.scoutIdToClientIds.entries()) {
+              if (otherUid === msg.newScoutId) continue
+              for (const cid of otherCids) {
+                if (cid === senderId) continue
+                const otherName = ctx.clientIdToScoutName.get(cid)
+                const otherPeer = ctx.clients.get(cid)
+                if (
+                  otherName &&
+                  otherName.trim().toLowerCase() === normalizedNewName &&
+                  otherPeer?.dc?.readyState === 'open'
+                ) {
+                  hasNameCollision = true
+                  break
+                }
+              }
+              if (hasNameCollision) break
+            }
+          }
+          if (hasNameCollision) {
+            console.warn(
+              `[WebRTC Host Security] Rejected IDENTITY_MIGRATION from ${senderId}: newScoutName "${msg.newScoutName}" still collides`
+            )
+            return true
+          }
+        }
         console.log(
           `[WebRTC] Received IDENTITY_MIGRATION for event ${msg.eventId}: ${msg.oldScoutId} -> ${msg.newScoutId} (${msg.newScoutName})`
         )
@@ -186,19 +276,18 @@ export async function handleChannelIdentityAndTakeoverMessage(
         if (isHostMode) {
           if (senderId) {
             quarantinedSenders.delete(senderId)
+            // Only migrate this sender's own socket mapping; never hijack other peers' sockets from oldSet.
             const oldSet = ctx.scoutIdToClientIds.get(msg.oldScoutId)
-            ctx.scoutIdToClientIds.delete(msg.oldScoutId)
+            if (oldSet) {
+              oldSet.delete(senderId)
+              if (oldSet.size === 0) {
+                ctx.scoutIdToClientIds.delete(msg.oldScoutId)
+              }
+            }
             let targetSet = ctx.scoutIdToClientIds.get(msg.newScoutId)
             if (!targetSet) {
               targetSet = new Set<string>()
               ctx.scoutIdToClientIds.set(msg.newScoutId, targetSet)
-            }
-            if (oldSet) {
-              for (const cid of oldSet) {
-                targetSet.add(cid)
-                ctx.clientIdToScoutId.set(cid, msg.newScoutId)
-                ctx.clientIdToScoutName.set(cid, msg.newScoutName)
-              }
             }
             targetSet.add(senderId)
             ctx.clientIdToScoutId.set(senderId, msg.newScoutId)
@@ -226,6 +315,7 @@ export async function handleChannelIdentityAndTakeoverMessage(
       return true
 
     case 'ACK_MIGRATION':
+      if (isHostMode) return true
       console.log(`[WebRTC] Host acknowledged identity migration for newScoutId ${msg.newScoutId}`)
       return true
 
@@ -245,6 +335,28 @@ export async function handleChannelIdentityAndTakeoverMessage(
           throw new Error('Invalid credentials')
         }
 
+        if (senderId && sourceUserId && sourceUserId !== authRes.id) {
+          const boundScoutId = ctx.clientIdToScoutId.get(senderId)
+          if (boundScoutId && boundScoutId !== sourceUserId) {
+            throw new Error('Source identity mismatch')
+          }
+          const hostUserId = authAdapter.getIdentity()?.userId || ctx.getUserId?.() || ''
+          if (hostUserId && sourceUserId === hostUserId) {
+            throw new Error('Cannot merge another active user account')
+          }
+          const sourcePeers = ctx.scoutIdToClientIds.get(sourceUserId)
+          if (sourcePeers) {
+            for (const cid of sourcePeers) {
+              if (cid !== senderId) {
+                const peer = ctx.clients.get(cid)
+                if (peer && peer.dc && peer.dc.readyState === 'open') {
+                  throw new Error('Cannot merge another active user account')
+                }
+              }
+            }
+          }
+        }
+
         const currentEventId = ctx.getCurrentEventId?.() || ctx.currentInviteCode()
         if (callbacks.onIdentityMigration && currentEventId && sourceUserId && sourceUserId !== authRes.id) {
           await callbacks.onIdentityMigration(currentEventId, sourceUserId, authRes.id, authRes.username)
@@ -257,14 +369,13 @@ export async function handleChannelIdentityAndTakeoverMessage(
             targetSet = new Set<string>()
             ctx.scoutIdToClientIds.set(authRes.id, targetSet)
           }
+          // Only rebind this sender's own socket; never hijack other peers sharing sourceUserId.
           if (sourceUserId && sourceUserId !== authRes.id) {
             const oldSet = ctx.scoutIdToClientIds.get(sourceUserId)
-            ctx.scoutIdToClientIds.delete(sourceUserId)
             if (oldSet) {
-              for (const cid of oldSet) {
-                targetSet.add(cid)
-                ctx.clientIdToScoutId.set(cid, authRes.id)
-                ctx.clientIdToScoutName.set(cid, authRes.username)
+              oldSet.delete(senderId)
+              if (oldSet.size === 0) {
+                ctx.scoutIdToClientIds.delete(sourceUserId)
               }
             }
           }

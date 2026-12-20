@@ -1008,7 +1008,8 @@ describe('WebRTC Client SAS Verification Gating & In-Band Account Merge', () => 
         requestId: 'req-merge-1',
         targetUsername: 'HostAdmin',
         targetPassword: 'CorrectPassword123',
-        sourceUserId: 'user_phone_temp',
+        // Must match the authenticated bound identity ('scout_alice') from mockVerifyTicket above.
+        sourceUserId: 'scout_alice',
         sourceUsername: 'PhoneScout',
         authCode: 'merge-test-code'
       })
@@ -1020,7 +1021,7 @@ describe('WebRTC Client SAS Verification Gating & In-Band Account Merge', () => 
 
     expect(callbacks.onIdentityMigration).toHaveBeenCalledWith(
       'merge-test-code',
-      'user_phone_temp',
+      'scout_alice',
       'user_target_id',
       'HostAdmin'
     )

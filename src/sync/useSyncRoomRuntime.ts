@@ -250,8 +250,16 @@ export function useSyncRoomRuntime<
     bindCrdtSyncTrigger()
     if (wasOpen.length > 0) {
       setCrdtTransportActive(newId, true)
+      const targetHub = crdtHub
       for (const peerId of wasOpen) {
-        void crdtHub.attachPeer(peerId, { awaitInitialSync: false })
+        // 原因：从占位符房间迁移到真实 UUID 后重新创建了 crdtHub，需要立即补触发一次双向 load/save 同步，
+        // 防止迁移前已经到达的帧或本地挂起编辑没能自动与对端拉齐。
+        void targetHub.attachPeer(peerId, { awaitInitialSync: false }).then(() => {
+          if (crdtHub === targetHub) {
+            return targetHub.triggerFullSyncWithPeer(peerId)
+          }
+          return false
+        })
       }
     }
   }
@@ -325,7 +333,17 @@ export function useSyncRoomRuntime<
       onPeerDataChannelOpen: (peerId) => {
         openCrdtPeers.add(peerId)
         if (peerId === 'host') {
-          hostChannelNeedsFullSync = true
+          // 原因：Client 端 DataChannel 打开时会先 setStatus('connected') 触发 triggerClientSyncPipeline()
+          // 将 hostChannelNeedsFullSync 置 false，随后才在至多 250ms 时钟校准结束后延迟回调 onPeerDataChannelOpen('host')。
+          // 若此时无条件覆写回 true，会导致同一通道后续发生瞬时 degraded/unstable -> connected 自愈时门控误判并重发全量 REQUEST_SYNC。
+          // 仅当本轮尚未刚完成首轮同步（非 connected 态，或距离上次同步已超校准窗口）时才标记需要全量同步。
+          const justSyncedOnConnect =
+            options.getConnectionStatus() === 'connected' &&
+            !hostChannelNeedsFullSync &&
+            Date.now() - lastSyncPipelineTriggeredAt < 1200
+          if (!justSyncedOnConnect) {
+            hostChannelNeedsFullSync = true
+          }
         }
         if (!crdtHub) return
         setCrdtTransportActive(activeCrdtRoomId || options.getRoomId(), true)
