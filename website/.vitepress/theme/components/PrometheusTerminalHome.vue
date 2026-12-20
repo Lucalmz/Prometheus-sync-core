@@ -1,0 +1,907 @@
+<script setup lang="ts">
+import { ref } from 'vue'
+import { withBase } from 'vitepress'
+import TerminalNavbar from './TerminalNavbar.vue'
+import ScrambleText from './ScrambleText.vue'
+import PrometheusHandCanvas from './PrometheusHandCanvas.vue'
+import WorkflowTerminal from './WorkflowTerminal.vue'
+import KernelFeatureWidgets from './KernelFeatureWidgets.vue'
+import DitherScrollBanner from './DitherScrollBanner.vue'
+import { copyToClipboard, uniqueStatusMessage } from '../utils/clipboard'
+
+const INSTALL_CMD = 'npm i prometheus-sync'
+const heroCopyLabel = ref('COPY')
+const heroCopyStatus = ref('')
+const bottomCopyLabel = ref('COPY')
+const bottomCopyStatus = ref('')
+let heroTimer: ReturnType<typeof setTimeout> | null = null
+let bottomTimer: ReturnType<typeof setTimeout> | null = null
+
+async function copyHeroCmd(): Promise<void> {
+  const ok = await copyToClipboard(INSTALL_CMD)
+  if (heroTimer) clearTimeout(heroTimer)
+  heroCopyLabel.value = ok ? 'COPIED' : 'FAILED'
+  heroCopyStatus.value = uniqueStatusMessage(ok ? 'Copied' : 'Copy failed')
+  heroTimer = setTimeout(() => {
+    heroCopyLabel.value = 'COPY'
+    heroCopyStatus.value = ''
+  }, 1600)
+}
+
+async function copyBottomCmd(): Promise<void> {
+  const ok = await copyToClipboard(INSTALL_CMD)
+  if (bottomTimer) clearTimeout(bottomTimer)
+  bottomCopyLabel.value = ok ? 'COPIED' : 'FAILED'
+  bottomCopyStatus.value = uniqueStatusMessage(ok ? 'Copied' : 'Copy failed')
+  bottomTimer = setTimeout(() => {
+    bottomCopyLabel.value = 'COPY'
+    bottomCopyStatus.value = ''
+  }, 1600)
+}
+
+const features = [
+  {
+    index: '01',
+    widget: 'signaling' as const,
+    title: 'Dual-stack signaling',
+    body: 'Public MQTT failover and LAN WebSocket fire together, signed with PBKDF2 + HMAC-SHA256 and guarded by a nonce LRU.'
+  },
+  {
+    index: '02',
+    widget: 'election' as const,
+    title: 'Deterministic election',
+    body: 'Total-order authority arbitration, retained epoch beacons and graceful HOST_LEAVING keep split-brain out of your room.'
+  },
+  {
+    index: '03',
+    widget: 'queue' as const,
+    title: 'Dual-lane backpressure',
+    body: 'Heartbeats and clock sync frames jump straight ahead of 16 KiB CRDT chunks so large bursts never drop a live peer.'
+  },
+  {
+    index: '04',
+    widget: 'sas' as const,
+    title: 'ECDH + SAS trust gate',
+    body: 'P-256 key exchange with a human-readable fingerprint queue. Unverified peers stay quarantined until you confirm.'
+  },
+  {
+    index: '05',
+    widget: 'tunnel' as const,
+    title: 'Virtual tunnel fallback',
+    body: 'When strict Wi-Fi blocks UDP without TURN, traffic drops into an AES-256-GCM tunnel and cuts back silently when P2P returns.'
+  },
+  {
+    index: '06',
+    widget: 'clock' as const,
+    title: 'Calibrated clock + HLC guard',
+    body: 'Monotonic performance.now() time anchored by Host RTT. Inbound timestamps past MAX_CLOCK_SKEW_MS get quarantined.'
+  }
+]
+
+const changelog = [
+  {
+    tag: 'v0.1.1',
+    text: 'OIDC trusted publishing on npm and standalone API.md reference.',
+    time: 'now'
+  },
+  {
+    tag: 'v0.1.0',
+    text: 'Initial public release of the standalone zero-framework sync kernel.',
+    time: 'release'
+  },
+  {
+    tag: 'hlc-guard',
+    text: 'Inbound future-skew quarantine with automatic FORCE_CLOCK_RESYNC.',
+    time: 'crdt'
+  },
+  {
+    tag: 'virtual-dc',
+    text: 'AES-256-GCM encrypted tunnel fallback with zero-drop UDP cutback.',
+    time: 'webrtc'
+  },
+  {
+    tag: 'hexagonal',
+    text: '8 pluggable host ports, namespace isolation, 226 passing kernel tests.',
+    time: 'core'
+  }
+]
+
+const modes = [
+  {
+    name: 'offline-first',
+    price: '0',
+    unit: 'backend routes',
+    recommended: false,
+    items: [
+      'public MQTT failover',
+      'IndexedDB cold hydration',
+      'pure client P2P + CRDT'
+    ],
+    cta: '[ read quickstart ]',
+    href: '/docs#quickstart'
+  },
+  {
+    name: 'host-star',
+    price: '3',
+    unit: 'optional endpoints',
+    recommended: true,
+    items: [
+      'LAN WS /ws/signal/{room}',
+      'short-lived handshake tickets',
+      'CRDT snapshot + 409 fencing',
+      'zero UI framework lock-in'
+    ],
+    cta: '[ read api docs ]',
+    href: '/docs#backend-contract'
+  },
+  {
+    name: 'custom ports',
+    price: '8',
+    unit: 'host adapters',
+    recommended: false,
+    items: [
+      'bring your own auth & JWT',
+      'custom DataChannel plugins',
+      'excluded diff table rules',
+      'full TypeScript .d.ts surface'
+    ],
+    cta: '[ inspect ports ]',
+    href: '/docs#adapters'
+  }
+]
+
+const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
+|  _ \\|  _ \\ / _ \\|  \\/  | ____|_   _| | | | ____| | | |/ ___|
+| |_) | |_) | | | | |\\/| |  _|   | | | |_| |  _| | | | |\\___ \\
+|  __/|  _ <| |_| | |  | | |___  | | |  _  | |___| |_| | ___) |
+|_|   |_| \\_\\\\___/|_|  |_|_____| |_| |_| |_|_____|\\___/ |____/`
+</script>
+
+<template>
+  <div class="prom-home">
+    <TerminalNavbar mode="home" />
+
+    <main id="top">
+      <!-- HERO -->
+      <section class="prom-hero prom-container">
+        <div class="prom-hero-left">
+          <div class="prom-status-badge">
+            <span class="prom-status-sq" aria-hidden="true"></span>
+            <span>V0.1.1 — ON NPM · MIT LICENSED</span>
+          </div>
+
+          <h1 class="prom-hero-h1">
+            <span class="prom-h1-line"><ScrambleText text="Sync P2P state" :delay="40" /></span>
+            <span class="prom-h1-line"><ScrambleText text="without a" :delay="140" /></span>
+            <span class="prom-h1-line prom-h1-accent">
+              <ScrambleText text="server." :delay="240" /><span class="prom-caret" aria-hidden="true"></span>
+            </span>
+          </h1>
+
+          <p class="prom-hero-lead">
+            Prometheus wires WebRTC, TinyBase CRDTs, host election and calibrated clocks into one TypeScript kernel. Zero framework lock-in, no central state server to babysit.
+          </p>
+
+          <div class="prom-hero-ctas">
+            <div class="prom-copy-cta-wrap">
+              <button
+                type="button"
+                class="prom-btn-solid"
+                aria-label="Copy npm install command"
+                @click="copyHeroCmd"
+              >
+                <span class="prom-btn-cmd">$ {{ INSTALL_CMD }}</span>
+                <span class="prom-btn-sep" aria-hidden="true"></span>
+                <span class="prom-btn-tag">{{ heroCopyLabel }}</span>
+              </button>
+              <span class="sr-only" role="status">{{ heroCopyStatus }}</span>
+            </div>
+
+            <a
+              :href="withBase('/docs')"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="prom-btn-outline"
+            >
+              [ read the docs ]
+            </a>
+          </div>
+        </div>
+
+        <div class="prom-hero-right">
+          <PrometheusHandCanvas />
+        </div>
+      </section>
+
+      <div class="prom-container">
+        <div class="dither-line" aria-hidden="true"></div>
+      </div>
+
+      <!-- SECTION 01: WORKFLOW -->
+      <section id="workflow" class="prom-section prom-container">
+        <div class="prom-split">
+          <div class="prom-split-left">
+            <div class="prom-eyebrow">// 01 — workflow</div>
+            <h2 class="prom-h2">
+              <ScrambleText text="Three calls. That's the whole kernel." />
+            </h2>
+            <p class="prom-body">
+              Isolate a namespace, plug in the host ports you care about and attach a room runtime. Signaling fails over quietly, clocks calibrate against the host and CRDTs converge the second a socket opens.
+            </p>
+          </div>
+
+          <div class="prom-split-right">
+            <WorkflowTerminal />
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 02: KERNEL -->
+      <section id="kernel" class="prom-section prom-container">
+        <div class="prom-eyebrow">// 02 — kernel</div>
+        <h2 class="prom-h2 prom-h2-wide">
+          <ScrambleText text="Everything your sync layer needs. Nothing it doesn't." />
+        </h2>
+
+        <div class="prom-feature-grid">
+          <article v-for="feat in features" :key="feat.index" class="prom-feature-cell">
+            <KernelFeatureWidgets :variant="feat.widget" />
+            <div class="prom-feature-idx">{{ feat.index }}</div>
+            <h3 class="prom-feature-title">{{ feat.title }}</h3>
+            <p class="prom-feature-body">{{ feat.body }}</p>
+          </article>
+        </div>
+      </section>
+
+      <!-- SCROLL-LINKED 1-BIT DITHER BANNER -->
+      <DitherScrollBanner text="SYNC IT." />
+
+      <!-- SECTION 03: CHANGELOG -->
+      <section id="changelog" class="prom-section prom-container">
+        <div class="prom-split">
+          <div class="prom-split-left">
+            <div class="prom-eyebrow">// 03 — changelog</div>
+            <h2 class="prom-h2">
+              <ScrambleText text="Shipping, in public." />
+            </h2>
+          </div>
+
+          <div class="prom-split-right">
+            <div class="prom-changelog-table">
+              <div v-for="row in changelog" :key="row.tag" class="prom-changelog-row">
+                <span class="prom-cl-tag">{{ row.tag }}</span>
+                <span class="prom-cl-text">{{ row.text }}</span>
+                <span class="prom-cl-time">{{ row.time }}</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- SECTION 04: MODES -->
+      <section id="modes" class="prom-section prom-container">
+        <div class="prom-eyebrow">// 04 — topology &amp; modes</div>
+        <h2 class="prom-h2 prom-h2-modes">
+          <ScrambleText text="Zero backend until you actually want one." />
+        </h2>
+
+        <div class="prom-modes-grid">
+          <article
+            v-for="mode in modes"
+            :key="mode.name"
+            class="prom-mode-card"
+            :class="{ 'is-recommended': mode.recommended }"
+          >
+            <span v-if="mode.recommended" class="prom-mode-badge">recommended</span>
+            <div class="prom-mode-top">┌─ {{ mode.name }} {{ '─'.repeat(Math.max(4, 15 - mode.name.length)) }}</div>
+            <div class="prom-mode-num">{{ mode.price }}</div>
+            <div class="prom-mode-unit">{{ mode.unit }}</div>
+
+            <ul class="prom-mode-list">
+              <li v-for="item in mode.items" :key="item">
+                <span class="prom-mode-plus" aria-hidden="true">+</span>
+                <span>{{ item }}</span>
+              </li>
+            </ul>
+
+            <a
+              :href="withBase(mode.href)"
+              target="_blank"
+              rel="noopener noreferrer"
+              class="prom-mode-cta"
+              :class="{ 'is-solid': mode.recommended }"
+            >
+              {{ mode.cta }}
+            </a>
+          </article>
+        </div>
+      </section>
+
+      <!-- BOTTOM CTA -->
+      <section id="start" class="prom-start">
+        <div class="prom-start-pattern dither-fill" aria-hidden="true"></div>
+        <div class="prom-start-inner prom-container">
+          <h2 class="prom-start-h2">
+            <ScrambleText text="Your offline sync is one import away." />
+          </h2>
+          <p class="prom-start-sub">
+            MIT licensed. Zero UI framework lock-in, no central state server to run.
+          </p>
+
+          <div class="prom-copy-cta-wrap">
+            <button
+              type="button"
+              class="prom-btn-solid"
+              aria-label="Copy npm install command"
+              @click="copyBottomCmd"
+            >
+              <span class="prom-btn-cmd">$ {{ INSTALL_CMD }}</span>
+              <span class="prom-btn-sep" aria-hidden="true"></span>
+              <span class="prom-btn-tag">{{ bottomCopyLabel }}</span>
+            </button>
+            <span class="sr-only" role="status">{{ bottomCopyStatus }}</span>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- FOOTER -->
+    <footer class="prom-footer prom-container">
+      <pre class="prom-ascii-logo" aria-label="Prometheus">{{ asciiLogo }}</pre>
+
+      <nav class="prom-footer-links" aria-label="Footer navigation">
+        <a :href="withBase('/docs')" target="_blank" rel="noopener noreferrer">/docs</a>
+        <a :href="withBase('/docs#adapters')" target="_blank" rel="noopener noreferrer">/adapters</a>
+        <a :href="withBase('/docs#ai-guide')" target="_blank" rel="noopener noreferrer">/ai-guide</a>
+        <a href="https://github.com/Lucalmz/Prometheus-sync-core" target="_blank" rel="noopener noreferrer">/github</a>
+        <a href="https://www.npmjs.com/package/prometheus-sync" target="_blank" rel="noopener noreferrer">/npm</a>
+      </nav>
+
+      <div class="prom-footer-copy">prometheus-sync v0.1.1 — MIT licensed</div>
+    </footer>
+  </div>
+</template>
+
+<style scoped>
+.prom-home {
+  position: relative;
+  min-height: 100svh;
+  background-color: var(--bg);
+  color: var(--fg);
+}
+
+.prom-container {
+  max-width: var(--container-max);
+  margin-inline: auto;
+  padding-inline: 20px;
+}
+
+@media (min-width: 1024px) {
+  .prom-container {
+    padding-inline: 32px;
+  }
+}
+
+/* HERO */
+.prom-hero {
+  min-height: 100svh;
+  padding-top: 112px;
+  padding-bottom: 72px;
+  display: grid;
+  grid-template-columns: 1fr;
+  align-items: center;
+  gap: 44px;
+}
+
+@media (min-width: 1024px) {
+  .prom-hero {
+    grid-template-columns: 1fr 1.05fr;
+    gap: 48px;
+  }
+}
+
+.prom-hero-left {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 24px;
+}
+
+.prom-status-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 10px;
+  border: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.prom-status-sq {
+  width: 6px;
+  height: 6px;
+  background: var(--accent);
+  flex-shrink: 0;
+}
+
+.prom-hero-h1 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(2.35rem, 5.2vw, 4.7rem);
+  font-weight: 500;
+  line-height: 1.04;
+  letter-spacing: -0.06em;
+  color: var(--fg);
+}
+
+.prom-h1-line {
+  display: block;
+}
+
+.prom-h1-accent {
+  color: var(--accent);
+}
+
+.prom-hero-lead {
+  margin: 0;
+  max-width: 470px;
+  font-family: var(--font-sans);
+  font-size: 18px;
+  line-height: 1.62;
+  color: var(--muted);
+}
+
+.prom-hero-ctas {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  padding-top: 6px;
+}
+
+.prom-copy-cta-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.prom-btn-solid {
+  display: inline-flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px 18px;
+  border: 1px solid var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: filter 160ms ease;
+}
+
+.prom-btn-solid:hover {
+  filter: brightness(1.1);
+}
+
+.prom-btn-sep {
+  width: 1px;
+  height: 16px;
+  background: color-mix(in oklab, var(--bg) 32%, transparent);
+}
+
+.prom-btn-tag {
+  font-size: 11px;
+  letter-spacing: 0.1em;
+}
+
+.prom-btn-outline {
+  display: inline-flex;
+  align-items: center;
+  padding: 12px 18px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg);
+  font-family: var(--font-mono);
+  font-size: 13px;
+  white-space: nowrap;
+  transition: border-color 160ms ease, color 160ms ease;
+}
+
+.prom-btn-outline:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* SHARED SECTIONS */
+.prom-section {
+  padding-block: 108px;
+  scroll-margin-top: 68px;
+}
+
+.prom-eyebrow {
+  margin-bottom: 18px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.prom-h2 {
+  margin: 0;
+  font-family: var(--font-display);
+  font-size: clamp(1.9rem, 3.2vw, 2.75rem);
+  font-weight: 500;
+  line-height: 1.1;
+  letter-spacing: -0.05em;
+  color: var(--fg);
+}
+
+.prom-h2-wide {
+  max-width: 820px;
+}
+
+.prom-h2-modes {
+  max-width: 760px;
+}
+
+.prom-body {
+  margin: 22px 0 0;
+  max-width: 440px;
+  font-family: var(--font-sans);
+  font-size: 18px;
+  line-height: 1.62;
+  color: var(--muted);
+}
+
+.prom-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 44px;
+  align-items: start;
+}
+
+.prom-split-left,
+.prom-split-right {
+  min-width: 0;
+  max-width: 100%;
+}
+
+@media (min-width: 1024px) {
+  .prom-split {
+    grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr);
+    gap: 56px;
+  }
+}
+
+/* SECTION 02: 3x2 COLLAPSED GRID */
+.prom-feature-grid {
+  margin-top: 52px;
+  display: grid;
+  grid-template-columns: 1fr;
+  border-top: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+}
+
+@media (min-width: 640px) {
+  .prom-feature-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (min-width: 1024px) {
+  .prom-feature-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.prom-feature-cell {
+  padding: 28px;
+  border-right: 1px solid var(--line);
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  transition: background-color 180ms ease;
+}
+
+.prom-feature-cell:hover {
+  background: var(--bg-2);
+}
+
+.prom-feature-idx {
+  margin-top: 22px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--muted);
+}
+
+.prom-feature-title {
+  margin: 8px 0 0;
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 500;
+  letter-spacing: -0.03em;
+  color: var(--fg);
+  transition: color 180ms ease;
+}
+
+.prom-feature-cell:hover .prom-feature-title {
+  color: var(--accent);
+}
+
+.prom-feature-body {
+  margin: 10px 0 0;
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.58;
+  color: var(--muted);
+}
+
+/* SECTION 03: CHANGELOG */
+.prom-changelog-table {
+  border-top: 1px solid var(--line);
+  font-family: var(--font-mono);
+  font-size: 14px;
+}
+
+.prom-changelog-row {
+  display: grid;
+  grid-template-columns: 96px 1fr;
+  gap: 8px 16px;
+  padding: 16px 0;
+  border-bottom: 1px solid var(--line);
+  align-items: baseline;
+}
+
+@media (min-width: 640px) {
+  .prom-changelog-row {
+    grid-template-columns: 116px 1fr auto;
+  }
+}
+
+.prom-cl-tag {
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.prom-cl-text {
+  color: var(--fg);
+}
+
+.prom-cl-time {
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* SECTION 04: MODES */
+.prom-modes-grid {
+  margin-top: 48px;
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 20px;
+}
+
+@media (min-width: 1024px) {
+  .prom-modes-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+
+.prom-mode-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 28px;
+  border: 1px solid var(--line);
+  background: transparent;
+  font-family: var(--font-mono);
+}
+
+.prom-mode-card.is-recommended {
+  border-color: var(--accent);
+  background: var(--bg-2);
+}
+
+.prom-mode-badge {
+  position: absolute;
+  top: -11px;
+  left: 22px;
+  padding: 2px 8px;
+  background: var(--accent);
+  color: var(--bg);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+}
+
+.prom-mode-top {
+  font-size: 13px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.prom-mode-num {
+  margin-top: 20px;
+  font-family: var(--font-display);
+  font-size: 48px;
+  font-weight: 500;
+  line-height: 1;
+  letter-spacing: -0.06em;
+  color: var(--fg);
+}
+
+.prom-mode-unit {
+  margin-top: 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.prom-mode-list {
+  list-style: none;
+  margin: 26px 0 30px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--fg);
+  flex: 1;
+}
+
+.prom-mode-list li {
+  display: flex;
+  gap: 8px;
+}
+
+.prom-mode-plus {
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.prom-mode-cta {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg);
+  font-size: 13px;
+  transition: border-color 160ms ease, color 160ms ease, filter 160ms ease;
+}
+
+.prom-mode-cta:hover {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.prom-mode-cta.is-solid {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--bg);
+}
+
+.prom-mode-cta.is-solid:hover {
+  color: var(--bg);
+  filter: brightness(1.1);
+}
+
+/* BOTTOM CTA */
+.prom-start {
+  position: relative;
+  padding-block: 112px;
+  overflow: hidden;
+  border-top: 1px solid var(--line);
+}
+
+.prom-start-pattern {
+  position: absolute;
+  inset: 0;
+  opacity: 0.55;
+  pointer-events: none;
+}
+
+.prom-start-inner {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 20px;
+}
+
+.prom-start-h2 {
+  margin: 0;
+  max-width: 760px;
+  font-family: var(--font-display);
+  font-size: clamp(2rem, 4vw, 3rem);
+  font-weight: 500;
+  line-height: 1.08;
+  letter-spacing: -0.05em;
+  color: var(--fg);
+}
+
+.prom-start-sub {
+  margin: 0 0 8px;
+  max-width: 480px;
+  font-family: var(--font-sans);
+  font-size: 18px;
+  line-height: 1.6;
+  color: var(--muted);
+}
+
+/* FOOTER */
+.prom-footer {
+  border-top: 1px solid var(--line);
+  padding-block: 44px 96px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 28px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.prom-ascii-logo {
+  margin: 0;
+  padding-block: 4px;
+  padding-inline-end: 6px;
+  flex-shrink: 0;
+  font-family: var(--font-mono);
+  font-size: 7px;
+  line-height: 1.25;
+  color: var(--accent);
+  white-space: pre;
+  overflow: visible;
+  max-width: 100%;
+}
+
+.prom-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+}
+
+.prom-footer-links a:hover {
+  color: var(--accent);
+}
+
+.prom-footer-copy {
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .prom-section {
+    padding-block: 76px;
+  }
+
+  .prom-hero {
+    padding-top: 90px;
+    padding-bottom: 52px;
+  }
+
+  .prom-hero-lead {
+    font-size: 16px;
+  }
+
+  .prom-btn-solid,
+  .prom-btn-outline {
+    font-size: 12px;
+    padding: 10px 14px;
+  }
+
+  .prom-ascii-logo {
+    font-size: 5px;
+  }
+}
+</style>

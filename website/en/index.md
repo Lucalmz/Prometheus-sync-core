@@ -1,6 +1,7 @@
 ---
 layout: page
-title: Prometheus Sync — P2P WebRTC + TinyBase CRDT Sync Kernel SDK
+view: home
+title: Prometheus Sync — Sync P2P state without a server
 ---
 
-<PrometheusLanding />
+<PrometheusTerminalHome />

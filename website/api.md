@@ -1,5 +1,7 @@
 ---
-outline: [2, 3]
+layout: page
+view: docs
+title: API Reference — Prometheus Sync
 ---
 
-<!--@include: ../API.md-->
+<PrometheusDocsView initial-page="namespace" />
