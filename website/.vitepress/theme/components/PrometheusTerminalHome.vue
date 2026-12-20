@@ -462,7 +462,7 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
         <div class="prom-start-pattern dither-fill" aria-hidden="true"></div>
         <div class="prom-start-inner prom-container">
           <h2 class="prom-start-h2">
-            <ScrambleText :text="isZh ? '离线协同，一行引入即可。' : 'Your offline sync is one import away.'" />
+            <ScrambleText :text="isZh ? '实时 P2P 同步，一行引入即可。' : 'Your real-time P2P sync is one import away.'" />
           </h2>
           <p class="prom-start-sub">
             {{
