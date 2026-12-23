@@ -82,11 +82,23 @@ export interface CrdtSaveStateRequest {
   snapshot: unknown
   dirtyRows: Record<string, string[]>
   fullProjection?: boolean
+  /**
+   * 仅携带脏行子树的增量卸载快照标记：
+   * 原因：避免在页面关闭/切换期间发送整库快照突破浏览器 Fetch keepalive 64 KiB 硬上限；
+   * 服务端收到后须与已有基准快照按 HLC 合并而非整库替换。
+   */
+  isDelta?: boolean
 }
 
 export interface CrdtSaveStateResponse {
   saved: boolean
   stale?: boolean
+  /**
+   * 服务端已在同版本并发或旧快照场景下合并了对端数据：
+   * 原因：提示客户端异步回拉远端最新快照以吸收其他端同时写入的兄弟行/单元格，
+   * 无需将并发写入粗暴拒绝为 409。
+   */
+  merged?: boolean
   error?: string
   eventId: string
   hostEpoch: number
@@ -185,6 +197,19 @@ export interface SyncWebRtcAdapter {
    * 形成“日志采集→上传→打印→再采集”的自我放大死循环。通过适配器注入保持内核领域无关。
    */
   silentLogMessageTypes?: readonly string[]
+  /**
+   * Host-side inbound DataChannel authorization hook. When returning false, the message is
+   * dropped before triggering local callbacks or forwarding to other connected peers.
+   *
+   * Why: 表级/角色级业务权限规则通过宿主适配器注入，而不是硬编码在同步内核中，
+   * 既保持内核严格领域无关，又能在状态落盘与 P2P 转发之前执行默认拒绝（fail-closed）鉴权。
+   */
+  isInboundMessageAuthorized?: (params: {
+    isHostMode: boolean
+    senderPeerId?: string
+    senderUserId?: string
+    message: Record<string, unknown>
+  }) => boolean
 }
 
 export interface SyncCrdtAdapter {

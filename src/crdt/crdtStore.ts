@@ -57,8 +57,21 @@ export function isCrdtTransportActive(eventId?: string | null): boolean {
   return activeTransports.has(cleanId)
 }
 
+// 为什么同时监听 beforeunload、pagehide 与 visibilitychange(hidden)：
+// 移动端浏览器/PWA 切后台或关闭时经常跳过 beforeunload；visibilitychange 触发时页面仍存活，
+// 故意使用 keepalive: false 走普通 Fetch，这样即使快照 > 64 KiB 也不受 keepalive 硬上限约束。
 function handleWindowBeforeUnload(): void {
   void flushAllCrdtToH2({ keepalive: true })
+}
+
+function handleWindowPageHide(): void {
+  void flushAllCrdtToH2({ keepalive: true })
+}
+
+function handleVisibilityChange(): void {
+  if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+    void flushAllCrdtToH2({ keepalive: false })
+  }
 }
 
 async function disposeAllHandles(): Promise<void> {
@@ -78,6 +91,10 @@ function ensureLifecycleHooksAttached(): void {
   }
   if (!beforeUnloadAttached && typeof window !== 'undefined') {
     window.addEventListener('beforeunload', handleWindowBeforeUnload)
+    window.addEventListener('pagehide', handleWindowPageHide)
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityChange)
+    }
     beforeUnloadAttached = true
   }
 }
@@ -90,6 +107,10 @@ function detachLifecycleHooksIfEmpty(): void {
   }
   if (beforeUnloadAttached && typeof window !== 'undefined') {
     window.removeEventListener('beforeunload', handleWindowBeforeUnload)
+    window.removeEventListener('pagehide', handleWindowPageHide)
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', handleVisibilityChange)
+    }
     beforeUnloadAttached = false
   }
 }

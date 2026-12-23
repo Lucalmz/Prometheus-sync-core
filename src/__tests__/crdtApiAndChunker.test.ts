@@ -1,5 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { fetchCrdtState, saveCrdtState } from '../crdt/crdtApi'
+import { fetchCrdtState, KEEPALIVE_SAFE_MAX_BYTES, saveCrdtState } from '../crdt/crdtApi'
+import { createCrdtPersistenceController } from '../crdt/crdtPersistence'
+import { configureSyncHostAdapters, resetSyncHostAdapters } from '../sync/adapters'
+import { createChannelMessageHandler } from '../webrtc/channelMessageHandler'
+import { OfflineMessageManager } from '../webrtc/offlineQueue'
+import { createMergeableStore } from 'tinybase'
+import { resetClockRegistryForTesting, getCalibratedClockForEvent } from '../clock'
 import {
   CRDT_MAX_FRAME_BYTES,
   CRDT_CHUNK_DATA_CHARS,
@@ -110,6 +116,201 @@ describe('crdtApi, crdtChunker, and hlcGuard', () => {
       await expect(
         saveCrdtState('evt-1', { hostEpoch: 5, snapshotRevision: 1, snapshot: [], dirtyRows: {} })
       ).rejects.toThrow('Only the event host can advance hostEpoch')
+    })
+
+    it('downgrades keepalive to false when serialized payload exceeds 60 KiB safe budget', async () => {
+      localStorage.setItem('scoutingpro-user', JSON.stringify({ id: 'u1', token: 'tok-1' }))
+      globalThis.fetch = vi.fn().mockImplementation(async () =>
+        new Response(JSON.stringify({ saved: true, eventId: 'evt-big', hostEpoch: 1, snapshotRevision: 2, merged: true }), { status: 200 })
+      ) as any
+
+      // Small payload stays keepalive: true (positive control)
+      const smallRes = await saveCrdtState(
+        'evt-big',
+        { hostEpoch: 1, snapshotRevision: 1, snapshot: ['ok'], dirtyRows: {} },
+        { keepalive: true }
+      )
+      expect(smallRes.merged).toBe(true)
+      expect(vi.mocked(globalThis.fetch).mock.calls[0]?.[1]).toMatchObject({ keepalive: true })
+
+      // Oversized payload (> 60 KiB) downgrades keepalive: false to avoid Fetch 64 KiB TypeError
+      const hugeBlob = 'X'.repeat(KEEPALIVE_SAFE_MAX_BYTES + 4096)
+      await saveCrdtState(
+        'evt-big',
+        { hostEpoch: 1, snapshotRevision: 2, snapshot: [hugeBlob], dirtyRows: {} },
+        { keepalive: true }
+      )
+      expect(vi.mocked(globalThis.fetch).mock.calls[1]?.[1]).toMatchObject({ keepalive: false })
+    })
+
+    it('reconciles 409 stale_revision by hydrating remote snapshot before retrying merged state, and trims keepalive delta', async () => {
+      vi.useFakeTimers()
+      let clockMs = 1_760_000_000_000
+      const clock = getCalibratedClockForEvent('evt-reconcile')
+      const localStore = createMergeableStore('dev-local', () => clockMs, 300)
+      const remoteStore = createMergeableStore('dev-remote', () => clockMs + 5000, 300)
+
+      remoteStore.setRow('pit_records', '27570', { teamNumber: 27570, launcherType: 'Turret' })
+      localStore.setRow('pit_records', '11111', { teamNumber: 11111, launcherType: 'Flywheel' })
+
+      const savedRequests: any[] = []
+      let serverRev = 50
+      let resolveHydrate!: () => void
+      const hydrateGate = new Promise<void>((resolve) => {
+        resolveHydrate = resolve
+      })
+      const persistence = createCrdtPersistenceController({
+        eventId: 'evt-reconcile',
+        store: localStore,
+        clock,
+        getHostEpoch: () => 1,
+        debounceMs: 50,
+        maxWaitMs: 200,
+        enableHttp: true,
+        enableIndexedDb: false,
+        transport: {
+          loadState: vi.fn(async () => {
+            await hydrateGate
+            return {
+              exists: true,
+              eventId: 'evt-reconcile',
+              hostEpoch: 1,
+              snapshotRevision: serverRev,
+              snapshot: remoteStore.getMergeableContent()
+            }
+          }),
+          saveState: vi.fn(async (eid, req) => {
+            savedRequests.push(req)
+            if (req.snapshotRevision < serverRev) {
+              return { saved: false, stale: true, error: 'stale_revision', eventId: eid, hostEpoch: 1, snapshotRevision: serverRev }
+            }
+            serverRev = req.snapshotRevision
+            return { saved: true, eventId: eid, hostEpoch: 1, snapshotRevision: serverRev }
+          })
+        }
+      })
+
+      // First flush sends rev=1 against serverRev=50 -> 409 -> hydrates remoteStore (rev=50) -> retries rev=51 with BOTH rows!
+      localStore.setCell('pit_records', '11111', 'weightLbs', 30)
+      const firstRes = await persistence.flushNow()
+      expect(firstRes?.stale).toBe(true)
+      // Must NOT blindly jump snapshotRevision to 50 before hydrate resolves
+      expect(persistence.getSnapshotRevision()).toBe(0)
+
+      resolveHydrate()
+      await vi.advanceTimersByTimeAsync(150)
+      expect(savedRequests.length).toBeGreaterThanOrEqual(2)
+      const retryReq = savedRequests[savedRequests.length - 1]
+      expect(retryReq.snapshotRevision).toBe(51)
+      expect(localStore.getRow('pit_records', '27570')?.launcherType).toBe('Turret')
+      expect(localStore.getRow('pit_records', '11111')?.launcherType).toBe('Flywheel')
+
+      // Subsequent keepalive flush with baseline rev=51 sends compact delta (isDelta: true) containing only dirty row
+      localStore.setCell('pit_records', '11111', 'weightLbs', 33)
+      await persistence.flushNow({ keepalive: true })
+      const deltaReq = savedRequests[savedRequests.length - 1]
+      expect(deltaReq.isDelta).toBe(true)
+      const deltaTables = (deltaReq.snapshot as any)[0][0]
+      expect(Object.keys(deltaTables.pit_records[0])).toEqual(['11111'])
+
+      // merged: true response triggers background hydrateFromH2 to pull remote edits back
+      remoteStore.setRow('pit_batteries', 'bat-9', { id: 'bat-9', label: 'BAT-9' })
+      const mergedPersistence = createCrdtPersistenceController({
+        eventId: 'evt-merged',
+        store: localStore,
+        clock,
+        getHostEpoch: () => 1,
+        debounceMs: 50,
+        enableHttp: true,
+        enableIndexedDb: false,
+        transport: {
+          loadState: vi.fn(async () => ({
+            exists: true,
+            eventId: 'evt-merged',
+            hostEpoch: 1,
+            snapshotRevision: 10,
+            snapshot: remoteStore.getMergeableContent()
+          })),
+          saveState: vi.fn(async (eid) => ({
+            saved: true,
+            merged: true,
+            eventId: eid,
+            hostEpoch: 1,
+            snapshotRevision: 10
+          }))
+        }
+      })
+      localStore.setCell('pit_records', '11111', 'weightLbs', 34)
+      await mergedPersistence.flushNow()
+      await vi.advanceTimersByTimeAsync(10)
+      expect(localStore.getRow('pit_batteries', 'bat-9')?.label).toBe('BAT-9')
+
+      await persistence.destroy()
+      await mergedPersistence.destroy()
+      resetClockRegistryForTesting()
+    })
+
+    it('drops unauthorized Host-inbound messages when isInboundMessageAuthorized returns false', async () => {
+      try {
+        configureSyncHostAdapters({
+          webrtc: {
+            isInboundMessageAuthorized: ({ isHostMode, senderUserId, message }) => {
+              if (isHostMode && (message.type === 'CUSTOM_FIELD_UPDATE' || message.type === 'ASSIGNMENT_UPDATE')) {
+                return senderUserId === 'host-user'
+              }
+              return true
+            }
+          }
+        })
+        const sendMessage = vi.fn().mockResolvedValue(undefined)
+        const callbacks = {
+          onStatusChange: vi.fn(),
+          onRecordsReceived: vi.fn().mockResolvedValue([]),
+          onAckReceived: vi.fn(),
+          onRequestSync: vi.fn(),
+          onCustomFieldUpdateReceived: vi.fn(),
+          onAssignmentUpdateReceived: vi.fn()
+        }
+        const handler = createChannelMessageHandler({
+          isHostMode: () => true,
+          currentInviteCode: () => 'AUTH1',
+          getHostSessionId: () => 'hs',
+          getCurrentHostSessionId: () => 'hs',
+          setCurrentHostSessionId: vi.fn(),
+          callbacks,
+          clients: new Map([['peer-other', { pc: {} as any, dc: undefined, pendingCandidates: [] }]]),
+          stagedClients: new Map(),
+          scoutIdToClientIds: new Map(),
+          clientIdToScoutId: new Map([
+            ['peer-scout', 'scout-1'],
+            ['peer-host', 'host-user']
+          ]),
+          clientIdToScoutName: new Map(),
+          pendingTakeovers: new Map(),
+          takeoverCooldowns: new Map(),
+          offlineMessages: new OfflineMessageManager(),
+          sendMessage,
+          promoteTakeover: vi.fn(),
+          enqueueHostTask: async (_s, t) => await t(),
+          cleanupPeerResources: vi.fn(),
+          closeClient: vi.fn(),
+          setStatus: vi.fn()
+        })
+
+        // Positive control: host-user allowed
+        await handler({ data: JSON.stringify({ type: 'CUSTOM_FIELD_UPDATE', field: { id: 'f-ok' } }) } as MessageEvent, 'peer-host')
+        expect(callbacks.onCustomFieldUpdateReceived).toHaveBeenCalledTimes(1)
+
+        // Unauthorized scout-1 blocked (no local callback, no broadcast forward)
+        sendMessage.mockClear()
+        await handler({ data: JSON.stringify({ type: 'CUSTOM_FIELD_UPDATE', field: { id: 'f-bad' } }) } as MessageEvent, 'peer-scout')
+        await handler({ data: JSON.stringify({ type: 'ASSIGNMENT_UPDATE', assignment: { id: 'a-bad' } }) } as MessageEvent, 'peer-scout')
+        expect(callbacks.onCustomFieldUpdateReceived).toHaveBeenCalledTimes(1)
+        expect(callbacks.onAssignmentUpdateReceived).not.toHaveBeenCalled()
+        expect(sendMessage).not.toHaveBeenCalled()
+      } finally {
+        resetSyncHostAdapters()
+      }
     })
   })
 

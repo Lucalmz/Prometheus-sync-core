@@ -76,6 +76,17 @@ export async function fetchCrdtState(eventId: string): Promise<CrdtLoadStateResp
   return (await res.json()) as CrdtLoadStateResponse
 }
 
+// 预留 4 KiB 余量（Fetch 规范对所有在途 keepalive 请求共享 64 KiB 硬上限，超出时会同步抛出 TypeError
+// 导致大快照在卸载时静默丢失；此处按 UTF-8 真实字节长度测量而非 UTF-16 `.length`，避免多字节字符低估体积）。
+export const KEEPALIVE_SAFE_MAX_BYTES = 60 * 1024
+
+function measureJsonBytes(text: string): number {
+  if (typeof TextEncoder !== 'undefined') {
+    return new TextEncoder().encode(text).byteLength
+  }
+  return text.length * 3
+}
+
 export async function saveCrdtState(
   eventId: string,
   payload: CrdtSaveStateRequest,
@@ -86,14 +97,20 @@ export async function saveCrdtState(
     throw new Error('Missing auth token for CRDT state save')
   }
 
+  const bodyStr = JSON.stringify(payload)
+  // Fetch rejects `keepalive: true` synchronously with TypeError once the body exceeds 64 KiB
+  // (Chromium/Safari/JCEF). Degrade to normal fetch when above the safe budget so unload/flush
+  // attempts do not vanish silently.
+  const effectiveKeepalive = Boolean(options?.keepalive) && measureJsonBytes(bodyStr) <= KEEPALIVE_SAFE_MAX_BYTES
+
   const res = await fetch(`/api/events/${encodeURIComponent(eventId)}/crdt-state`, {
     method: 'PUT',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`
     },
-    body: JSON.stringify(payload),
-    keepalive: Boolean(options?.keepalive)
+    body: bodyStr,
+    keepalive: effectiveKeepalive
   })
   maybeApplyRefreshedToken(res)
   handleUnauthorizedIfNeeded(res)
@@ -122,12 +139,17 @@ export async function saveCrdtState(
   }
 
   return (
-    parsed ?? {
-      saved: true,
-      eventId,
-      hostEpoch: payload.hostEpoch,
-      snapshotRevision: payload.snapshotRevision
-    }
+    parsed
+      ? {
+          ...parsed,
+          ...(typeof parsed.merged === 'boolean' ? { merged: parsed.merged } : {})
+        }
+      : {
+          saved: true,
+          eventId,
+          hostEpoch: payload.hostEpoch,
+          snapshotRevision: payload.snapshotRevision
+        }
   )
 }
 

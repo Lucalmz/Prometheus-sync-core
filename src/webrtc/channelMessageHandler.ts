@@ -585,6 +585,22 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
           log.warn(`[WebRTC Host] Dropping TEAM_TAGS_UPDATE from quarantined conflicting peer ${senderId}`)
           break
         }
+        // Why: delegate sender authorization to the host adapter before mutating local state or
+        // relaying to other peers, keeping the sync kernel domain-neutral. Use optional chaining on
+        // clientIdToScoutId because legacy test harnesses may omit the map.
+        const tagAuthHook = getSyncHostAdapters().webrtc.isInboundMessageAuthorized
+        if (
+          tagAuthHook &&
+          !tagAuthHook({
+            isHostMode,
+            senderPeerId: senderId,
+            senderUserId: senderId ? ctx.clientIdToScoutId?.get(senderId) : undefined,
+            message: msg as unknown as Record<string, unknown>
+          })
+        ) {
+          log.warn(`[WebRTC Host] Dropping unauthorized TEAM_TAGS_UPDATE from peer ${senderId}`)
+          break
+        }
         const p = msg as Record<string, any>
         if (p.eventId && p.tag) {
           if (isHostMode) {
@@ -647,6 +663,19 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
           log.warn(`[WebRTC Host] Dropping CUSTOM_FIELD_UPDATE from quarantined conflicting peer ${senderId}`)
           break
         }
+        const cfAuthHook = getSyncHostAdapters().webrtc.isInboundMessageAuthorized
+        if (
+          cfAuthHook &&
+          !cfAuthHook({
+            isHostMode,
+            senderPeerId: senderId,
+            senderUserId: senderId ? ctx.clientIdToScoutId?.get(senderId) : undefined,
+            message: msg as unknown as Record<string, unknown>
+          })
+        ) {
+          log.warn(`[WebRTC Host] Dropping unauthorized CUSTOM_FIELD_UPDATE from peer ${senderId}`)
+          break
+        }
         const p = msg as Record<string, any>
         if (p.field) {
           callbacks.onCustomFieldUpdateReceived?.(p.field, p.action, p.eventId)
@@ -698,6 +727,19 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
           log.warn(`[WebRTC Host] Dropping ASSIGNMENT_UPDATE from quarantined conflicting peer ${senderId}`)
           break
         }
+        const assignAuthHook = getSyncHostAdapters().webrtc.isInboundMessageAuthorized
+        if (
+          assignAuthHook &&
+          !assignAuthHook({
+            isHostMode,
+            senderPeerId: senderId,
+            senderUserId: senderId ? ctx.clientIdToScoutId?.get(senderId) : undefined,
+            message: msg as unknown as Record<string, unknown>
+          })
+        ) {
+          log.warn(`[WebRTC Host] Dropping unauthorized ASSIGNMENT_UPDATE from peer ${senderId}`)
+          break
+        }
         const p = msg as Record<string, any>
         if (p.assignment) {
           callbacks.onAssignmentUpdateReceived?.(p.assignment)
@@ -736,6 +778,19 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
           log.warn(`[WebRTC Host] Dropping PIT_SCOUT_UPDATE from quarantined conflicting peer ${senderId}`)
           break
         }
+        const pitAuthHook = getSyncHostAdapters().webrtc.isInboundMessageAuthorized
+        if (
+          pitAuthHook &&
+          !pitAuthHook({
+            isHostMode,
+            senderPeerId: senderId,
+            senderUserId: senderId ? ctx.clientIdToScoutId?.get(senderId) : undefined,
+            message: msg as unknown as Record<string, unknown>
+          })
+        ) {
+          log.warn(`[WebRTC Host] Dropping unauthorized PIT_SCOUT_UPDATE from peer ${senderId}`)
+          break
+        }
         const p = msg as Record<string, any>
         if (p.record) {
           if (isHostMode && p.record.eventId) {
@@ -768,6 +823,19 @@ export function createChannelMessageHandler(ctx: ChannelMessageHandlerContext): 
       case 'PIT_SCOUT_BATCH_SYNC' as any: {
         if (isHostMode && senderId && quarantinedSenders.has(senderId)) {
           log.warn(`[WebRTC Host] Dropping PIT_SCOUT_BATCH_SYNC from quarantined conflicting peer ${senderId}`)
+          break
+        }
+        const pitBatchAuthHook = getSyncHostAdapters().webrtc.isInboundMessageAuthorized
+        if (
+          pitBatchAuthHook &&
+          !pitBatchAuthHook({
+            isHostMode,
+            senderPeerId: senderId,
+            senderUserId: senderId ? ctx.clientIdToScoutId?.get(senderId) : undefined,
+            message: msg as unknown as Record<string, unknown>
+          })
+        ) {
+          log.warn(`[WebRTC Host] Dropping unauthorized PIT_SCOUT_BATCH_SYNC from peer ${senderId}`)
           break
         }
         const p = msg as Record<string, any>

@@ -13,6 +13,59 @@ import { extractMaxHlcPtFromSnapshot } from './hlcGuard'
 
 export const DEFAULT_CRDT_DEBOUNCE_MS = 1500
 export const DEFAULT_CRDT_MAX_WAIT_MS = 5000
+const MAX_STALE_RETRIES = 3
+
+function extractDirtySubSnapshot(
+  store: MergeableStore,
+  batchDirty: Record<string, string[]>
+): unknown[] | null {
+  const content = store.getMergeableContent()
+  if (!Array.isArray(content) || content.length < 2) return null
+  const tablesStamp = content[0]
+  if (!Array.isArray(tablesStamp) || !tablesStamp[0] || typeof tablesStamp[0] !== 'object') {
+    return null
+  }
+  const tablesObj = tablesStamp[0] as Record<string, unknown>
+  const prunedTables: Record<string, unknown> = {}
+  let matchedRows = 0
+
+  for (const [tableId, rowIds] of Object.entries(batchDirty)) {
+    if (!Array.isArray(rowIds) || rowIds.length === 0) continue
+    const tableStamp = tablesObj[tableId]
+    if (!Array.isArray(tableStamp) || !tableStamp[0] || typeof tableStamp[0] !== 'object') {
+      continue
+    }
+    const rowsObj = tableStamp[0] as Record<string, unknown>
+    const prunedRows: Record<string, unknown> = {}
+    let hasTableRow = false
+    for (const rowId of rowIds) {
+      const rowStamp = rowsObj[rowId]
+      if (!Array.isArray(rowStamp)) continue
+      // Drop TinyBase trailing stamp hash so the partial tree stays compact for keepalive delivery
+      const rawCells = rowStamp[0]
+      if (rawCells && typeof rawCells === 'object' && !Array.isArray(rawCells)) {
+        const cleanCells: Record<string, unknown> = {}
+        for (const [cellId, cellStamp] of Object.entries(rawCells as Record<string, unknown>)) {
+          cleanCells[cellId] = Array.isArray(cellStamp) ? cellStamp.slice(0, 2) : cellStamp
+        }
+        prunedRows[rowId] = [cleanCells, typeof rowStamp[1] === 'string' ? rowStamp[1] : '']
+      } else {
+        prunedRows[rowId] = rowStamp.slice(0, 2)
+      }
+      hasTableRow = true
+      matchedRows++
+    }
+    if (hasTableRow) {
+      prunedTables[tableId] = [prunedRows, typeof tableStamp[1] === 'string' ? tableStamp[1] : '']
+    }
+  }
+
+  if (matchedRows === 0) return null
+  return [
+    [prunedTables, typeof tablesStamp[1] === 'string' ? tablesStamp[1] : ''],
+    [{}, '']
+  ]
+}
 
 export interface CrdtPersistenceOptions {
   eventId: string
@@ -97,6 +150,8 @@ export function createCrdtPersistenceController(opts: CrdtPersistenceOptions): C
   let queuedFlush = false
   let queuedFlushOpts: FlushOptions = {}
   let destroyed = false
+  let isReconcilingStale = false
+  let staleRetryCount = 0
 
   const pendingDirtyRows = new Map<string, Set<string>>()
 
@@ -337,16 +392,42 @@ export function createCrdtPersistenceController(opts: CrdtPersistenceOptions): C
     }
   }
 
+  async function reconcileStaleState(conflictRes?: CrdtSaveStateResponse): Promise<void> {
+    if (destroyed || isReconcilingStale || !canUseHttpForEvent()) return
+    isReconcilingStale = true
+    try {
+      await hydrateFromH2()
+      if (destroyed) return
+      const canRetryEpoch =
+        !conflictRes ||
+        conflictRes.error !== 'stale_epoch' ||
+        getHostEpoch() >= (conflictRes.hostEpoch ?? 1)
+      if (conflictRes && canRetryEpoch && hasPendingDirty() && staleRetryCount <= MAX_STALE_RETRIES) {
+        scheduleFlush()
+      }
+    } finally {
+      isReconcilingStale = false
+    }
+  }
+
   async function executeFlush(flushOpts: FlushOptions): Promise<CrdtSaveStateResponse | null> {
     const batchDirty = snapshotAndClearDirtyRows()
     if (!flushOpts.fullProjection && Object.keys(batchDirty).length === 0) {
       return null
     }
 
+    const baseRevision = snapshotRevision
     snapshotRevision += 1
     const sentRev = snapshotRevision
     const sentEpoch = Math.max(1, getHostEpoch())
-    const snapshot = store.getMergeableContent()
+    // 为什么仅在 keepalive && baseRevision > 0 时裁剪脏行增量：
+    // 1. 服务端尚无基准快照（baseRevision === 0）时必须上传完整引导快照，否则会丢失其余存量表；
+    // 2. 已有基准后在卸载路径仅传脏行（isDelta: true）可大幅压低体积，避免突破 Fetch 64 KiB keepalive 上限，
+    //    服务端会在写入前与存量快照按 HLC 合并而非整列覆盖。
+    const canSendDelta = Boolean(flushOpts.keepalive) && !flushOpts.fullProjection && baseRevision > 0
+    const deltaSnapshot = canSendDelta ? extractDirtySubSnapshot(store, batchDirty) : null
+    const snapshot = deltaSnapshot ?? store.getMergeableContent()
+    const isDelta = Boolean(deltaSnapshot)
 
     try {
       const res = await transport.saveState(
@@ -356,26 +437,37 @@ export function createCrdtPersistenceController(opts: CrdtPersistenceOptions): C
           snapshotRevision: sentRev,
           snapshot,
           dirtyRows: batchDirty,
-          fullProjection: Boolean(flushOpts.fullProjection)
+          fullProjection: Boolean(flushOpts.fullProjection),
+          ...(isDelta ? { isDelta: true } : {})
         },
         { keepalive: flushOpts.keepalive }
       )
 
       if (res.stale) {
         restoreDirtyRows(batchDirty)
-        if (typeof res.snapshotRevision === 'number' && res.snapshotRevision >= snapshotRevision) {
-          snapshotRevision = res.snapshotRevision
-        }
+        // 为什么先回滚乐观 +1 并强制 hydrateFromH2()，而不是直接把 snapshotRevision 跳到 res.snapshotRevision：
+        // 若不先拉取并按 HLC 合并服务端中间版本（localRev+1 .. serverRev），下一次刷盘就会携带过期本地状态
+        // 却声称拥有更高修订号，从而静默覆盖其他端刚刚落盘的变更。
+        snapshotRevision = Math.max(0, sentRev - 1)
+        staleRetryCount += 1
         opts.onStaleRevision?.(res)
+        void reconcileStaleState(res)
         return res
       }
 
+      staleRetryCount = 0
       if (typeof res.snapshotRevision === 'number' && res.snapshotRevision > snapshotRevision) {
         snapshotRevision = res.snapshotRevision
+      }
+      // 为什么 200 OK 且 merged: true 时仍需异步回拉：服务端虽已替本次写入保留并合并了对端的兄弟行/单元格，
+      // 但本端内存视图仍缺对端刚提交的数据，必须回拉一次才能保持本地与服务端一致。
+      if (res.merged) {
+        void reconcileStaleState()
       }
       return res
     } catch (err) {
       restoreDirtyRows(batchDirty)
+      snapshotRevision = Math.max(0, sentRev - 1)
       opts.onPersistError?.(err)
       return null
     }
