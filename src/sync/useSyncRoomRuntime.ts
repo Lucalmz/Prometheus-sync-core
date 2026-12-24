@@ -411,7 +411,10 @@ export function useSyncRoomRuntime<
         await options.events?.onRoomMetadataReceived?.(meta)
       },
       onSasVerificationRequired: (peer, fingerprint) => {
-        if (options.isStandbyHost()) return
+        // Why: Suppress stale host-side scout prompts (`peer.peerId !== 'host'`) while in Standby
+        // mode, but ALWAYS surface client-to-active-Host (`peer.peerId === 'host'`) prompts so a
+        // Standby node cannot deadlock in PENDING_VERIFICATION when the active Host switches users.
+        if (options.isStandbyHost() && peer.peerId !== 'host') return
         options.events?.onSasVerificationRequired?.(peer, fingerprint)
       },
       onSasVerified: (peerId) => {

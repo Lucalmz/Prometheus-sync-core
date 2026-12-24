@@ -9,12 +9,21 @@ import {
   getEpochWitnessRecord,
   getHighestSeenEpoch,
   saveEpochWitnessRecord,
+  isPlaceholderEventId,
+  isPlaceholderHostUserId,
   MAX_VALID_HOST_EPOCH,
   type EventEpochWitnessRecord
 } from './epochStore'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('WebRTC:Election')
+
+/**
+ * Maximum epoch jump accepted from an unverified (room-HMAC-only) control frame in a single step.
+ * Why: Prevents an attacker who learned the shared inviteCode from broadcasting a single
+ * hostEpoch = MAX_VALID_HOST_EPOCH (1e9) packet to permanently lock out legitimate Host recovery.
+ */
+export const MAX_UNVERIFIED_EPOCH_JUMP = 1000
 
 function isValidIncomingEpoch(value: unknown): value is number {
   return (
@@ -72,6 +81,7 @@ export interface HostElectionControllerDeps {
   getMaxKnownHlcPt?: () => number
   onWitnessMetadataDiscovered?: (witness: EventEpochWitnessRecord) => void | Promise<void>
   onHostClockAlignWithWitnesses?: (witnessPts: number[]) => void
+  attachHostAuthoritySignature?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>
   resolveCurrentUsername: () => string
   resolveCurrentUserId: () => string
   getClientPc: () => RTCPeerConnection | null
@@ -153,40 +163,127 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
     return Math.max(localEpoch, maxDiscoveredEpoch, storedMax)
   }
 
+  function resolveLocalAuthoritativeHostId(): string {
+    const metaHost = deps.getCurrentEventMetadata()?.hostId
+    if (metaHost && !isPlaceholderHostUserId(metaHost)) return metaHost.trim()
+    const curUid = deps.resolveCurrentUserId()
+    if (curUid && !isPlaceholderHostUserId(curUid)) return curUid.trim()
+    return ''
+  }
+
+  function resolveLocalAuthoritativeEventId(): string {
+    const metaId = deps.getCurrentEventMetadata()?.id
+    return metaId && !isPlaceholderEventId(metaId) ? metaId.trim() : ''
+  }
+
+  /**
+   * Reject control-plane preemption from a foreign account or conflicting authoritative event ID.
+   * Why: Legitimate multi-device Standby failover shares the same hostUserId and eventId;
+   * a rogue peer holding only the inviteCode cannot demote the real Host by advertising another owner/event.
+   */
+  function isForeignAuthorityForActiveHost(incomingHostUserId?: unknown, incomingEventId?: unknown): boolean {
+    if (!deps.getIsHostMode() && !isProbing) return false
+    const inHost = typeof incomingHostUserId === 'string' ? incomingHostUserId.trim() : ''
+    const inEvt = typeof incomingEventId === 'string' ? incomingEventId.trim() : ''
+    const localHost = resolveLocalAuthoritativeHostId()
+    const localEvt = resolveLocalAuthoritativeEventId()
+    if (localHost && inHost && !isPlaceholderHostUserId(inHost) && inHost !== localHost) {
+      return true
+    }
+    if (localEvt && inEvt && !isPlaceholderEventId(inEvt) && inEvt !== localEvt) {
+      return true
+    }
+    return false
+  }
+
+  function isSuspiciousEpochJump(incomingEpoch: number, highestKnown: number, data: any): boolean {
+    const sigVerified = Boolean(data?._hostSignatureVerified)
+    const inHost = typeof data?.hostUserId === 'string' ? data.hostUserId.trim() : typeof data?.userId === 'string' ? data.userId.trim() : ''
+    const localHost = resolveLocalAuthoritativeHostId()
+    const isVerifiedSameHost = sigVerified && Boolean(localHost && inHost && inHost === localHost)
+    if (isVerifiedSameHost) return false
+    const baseline = Math.max(1, highestKnown)
+    return incomingEpoch > baseline + MAX_UNVERIFIED_EPOCH_JUMP
+  }
+
+  async function signControlPayload<T extends Record<string, unknown>>(payload: T): Promise<T> {
+    if (!deps.attachHostAuthoritySignature) return payload
+    try {
+      return (await deps.attachHostAuthoritySignature(payload)) as T
+    } catch {
+      return payload
+    }
+  }
+
+  function sendSignedControl(payload: Record<string, unknown>, target?: string): void {
+    const signaling = deps.getSignaling()
+    if (!signaling) return
+    void signControlPayload(payload)
+      .then((signed) => signaling.send(signed, target))
+      .catch(() => {})
+  }
+
   function publishRetainedEpochBeacon(ep: number) {
     const signaling = deps.getSignaling()
     const code = currentInviteCode()
     if (!signaling || !code) return
     const meta = deps.getCurrentEventMetadata()
     const metaExtra = extractRoomExtraMetadata(meta)
-    void signaling
-      .publishEpochBeacon({
-        inviteCode: code,
-        hostEpoch: ep,
-        hostSessionId: deps.getHostSessionId(),
-        hostDeviceId: deps.getLocalDeviceId(),
-        hostUserId: meta?.hostId || deps.resolveCurrentUserId(),
-        authoritativeEventId: meta?.id || '',
-        eventName: meta?.name || '',
-        ...(metaExtra ? { extra: metaExtra } : {})
-      })
+    const baseBeacon: Record<string, unknown> = {
+      type: 'epoch_beacon',
+      inviteCode: code,
+      hostEpoch: ep,
+      hostSessionId: deps.getHostSessionId(),
+      hostDeviceId: deps.getLocalDeviceId(),
+      hostUserId: meta?.hostId || deps.resolveCurrentUserId(),
+      authoritativeEventId: meta?.id || '',
+      eventName: meta?.name || '',
+      publishedAt: Date.now(),
+      ...(metaExtra ? { extra: metaExtra } : {})
+    }
+    void signControlPayload(baseBeacon)
+      .then((signedBeacon) =>
+        signaling.publishEpochBeacon({
+          inviteCode: code,
+          hostEpoch: ep,
+          hostSessionId: deps.getHostSessionId(),
+          hostDeviceId: deps.getLocalDeviceId(),
+          hostUserId: meta?.hostId || deps.resolveCurrentUserId(),
+          authoritativeEventId: meta?.id || '',
+          eventName: meta?.name || '',
+          ...(metaExtra ? { extra: metaExtra } : {}),
+          ...(typeof signedBeacon.hostSigningPubKey === 'string'
+            ? { hostSigningPubKey: signedBeacon.hostSigningPubKey }
+            : {}),
+          ...(typeof signedBeacon.hostKeyFingerprint === 'string'
+            ? { hostKeyFingerprint: signedBeacon.hostKeyFingerprint }
+            : {}),
+          ...(typeof signedBeacon.hostSignature === 'string'
+            ? { hostSignature: signedBeacon.hostSignature }
+            : {}),
+          ...(typeof signedBeacon.publishedAt === 'number'
+            ? { publishedAt: signedBeacon.publishedAt }
+            : {})
+        })
+      )
       .catch((err) => log.warn('Failed to publish retained epoch beacon:', err))
   }
 
   function sendSupersededNotice(targetSenderId: string | undefined, currentEp: number, activeSess?: string, activeDev?: string) {
     const signaling = deps.getSignaling()
     if (!signaling || !targetSenderId) return
-    void signaling
-      .send(
-        {
-          type: 'epoch_superseded',
-          currentEpoch: currentEp,
-          activeHostSessionId: activeSess ?? deps.getHostSessionId(),
-          activeHostDeviceId: activeDev ?? deps.getLocalDeviceId()
-        },
-        targetSenderId
-      )
-      .catch(() => {})
+    const meta = deps.getCurrentEventMetadata()
+    sendSignedControl(
+      {
+        type: 'epoch_superseded',
+        currentEpoch: currentEp,
+        activeHostSessionId: activeSess ?? deps.getHostSessionId(),
+        activeHostDeviceId: activeDev ?? deps.getLocalDeviceId(),
+        ...(meta?.hostId ? { hostUserId: meta.hostId } : {}),
+        ...(meta?.id && !isPlaceholderEventId(meta.id) ? { authoritativeEventId: meta.id } : {})
+      },
+      targetSenderId
+    )
   }
 
   function buildEpochWitnessPayload() {
@@ -218,35 +315,21 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
 
   function startHostHeartbeat() {
     stopHostHeartbeat()
-    const payload = {
-      type: 'host_heartbeat',
-      hostSessionId: deps.getHostSessionId(),
-      deviceId: deps.getLocalDeviceId(),
-      ecdhPublicKey: deps.getLocalEcdhPubHex(),
-      timestamp: Date.now(),
-      hostEpoch: localEpoch,
-      username: deps.resolveCurrentUsername(),
-      userId: deps.resolveCurrentUserId()
+    const emitHeartbeat = () => {
+      if (!deps.getIsHostMode() || !deps.getSignaling()) return
+      sendSignedControl({
+        type: 'host_heartbeat',
+        hostSessionId: deps.getHostSessionId(),
+        deviceId: deps.getLocalDeviceId(),
+        ecdhPublicKey: deps.getLocalEcdhPubHex(),
+        timestamp: Date.now(),
+        hostEpoch: localEpoch,
+        username: deps.resolveCurrentUsername(),
+        userId: deps.resolveCurrentUserId()
+      })
     }
-    const signaling = deps.getSignaling()
-    if (deps.getIsHostMode() && signaling) {
-      signaling.send(payload)
-    }
-    hostHeartbeatTimer = setInterval(() => {
-      const curSignaling = deps.getSignaling()
-      if (deps.getIsHostMode() && curSignaling) {
-        curSignaling.send({
-          ...payload,
-          hostSessionId: deps.getHostSessionId(),
-          deviceId: deps.getLocalDeviceId(),
-          ecdhPublicKey: deps.getLocalEcdhPubHex(),
-          timestamp: Date.now(),
-          hostEpoch: localEpoch,
-          username: deps.resolveCurrentUsername(),
-          userId: deps.resolveCurrentUserId()
-        })
-      }
-    }, 3000)
+    emitHeartbeat()
+    hostHeartbeatTimer = setInterval(emitHeartbeat, 3000)
   }
 
   function stopHostHeartbeat() {
@@ -401,7 +484,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
     })
 
     const signaling = deps.getSignaling()
-    await signaling?.send({
+    const takeoverPayload = await signControlPayload({
       type: 'host_takeover',
       oldHostSessionId: activeHostSessionId,
       newHostSessionId,
@@ -410,6 +493,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
       username: deps.resolveCurrentUsername(),
       userId: deps.resolveCurrentUserId()
     })
+    await signaling?.send(takeoverPayload)
 
     deps.clientSession.hardResetChannels()
     deps.setClientSender(null)
@@ -423,7 +507,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
     isStandbyHostMode = false
     deps.setIsHostMode(true)
 
-    await signaling?.send({
+    const helloPayload = await signControlPayload({
       type: 'host_hello',
       hostSessionId: newHostSessionId,
       hostIpv6: deps.getHostIpv6() || undefined,
@@ -433,6 +517,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
       username: deps.resolveCurrentUsername(),
       userId: deps.resolveCurrentUserId()
     })
+    await signaling?.send(helloPayload)
     publishRetainedEpochBeacon(nextEpoch)
     startHostHeartbeat()
     deps.callbacks.onHostPromoted?.()
@@ -441,6 +526,19 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
 
   async function handleEpochBeacon(beacon: EpochBeaconPayload): Promise<void> {
     if (!beacon || typeof beacon.hostEpoch !== 'number') return
+    if (isForeignAuthorityForActiveHost(beacon.hostUserId, beacon.authoritativeEventId)) {
+      log.warn(
+        `[Security] Ignored foreign epoch_beacon (hostUserId=${beacon.hostUserId}, eventId=${beacon.authoritativeEventId})`
+      )
+      return
+    }
+    const highestKnown = effectiveHighestSeenEpoch()
+    if (isSuspiciousEpochJump(beacon.hostEpoch, highestKnown, beacon)) {
+      log.warn(
+        `[Security] Rejected suspicious epoch_beacon jump (${beacon.hostEpoch} vs known ${highestKnown})`
+      )
+      return
+    }
     const code = currentInviteCode()
     const beaconExtra = extractRoomExtraMetadata(beacon)
     const merged = saveEpochWitnessRecord({
@@ -448,6 +546,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
       authoritativeEventId: beacon.authoritativeEventId,
       eventName: beacon.eventName,
       hostUserId: beacon.hostUserId,
+      ...(beacon.hostKeyFingerprint ? { hostKeyFingerprint: beacon.hostKeyFingerprint } : {}),
       ...(beaconExtra ? { extra: beaconExtra } : {}),
       highestSeenEpoch: beacon.hostEpoch,
       activeHostSessionId: beacon.hostSessionId,
@@ -521,8 +620,20 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
       // 0b. Handle EPOCH_WITNESS
       if (data.type === 'epoch_witness') {
         if (data.sender === signaling?.clientId) return
+        if (isForeignAuthorityForActiveHost(data.hostUserId, data.authoritativeEventId)) {
+          log.warn(
+            `[Security] Ignored foreign epoch_witness (hostUserId=${data.hostUserId}, eventId=${data.authoritativeEventId})`
+          )
+          return
+        }
         const rawIncomingEpoch = data.highestEpoch ?? data.hostEpoch
         const incomingEpoch = isValidIncomingEpoch(Number(rawIncomingEpoch)) ? Number(rawIncomingEpoch) : 0
+        if (incomingEpoch > 0 && isSuspiciousEpochJump(incomingEpoch, effectiveHighestSeenEpoch(), data)) {
+          log.warn(
+            `[Security] Rejected suspicious epoch_witness jump (${incomingEpoch} vs known ${effectiveHighestSeenEpoch()})`
+          )
+          return
+        }
         const code = currentInviteCode()
         if (code && incomingEpoch > 0) {
           const witnessExtra = extractRoomExtraMetadata(data)
@@ -531,6 +642,9 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
             authoritativeEventId: data.authoritativeEventId,
             eventName: data.eventName,
             hostUserId: data.hostUserId,
+            ...(typeof data.hostKeyFingerprint === 'string' && data.hostKeyFingerprint
+              ? { hostKeyFingerprint: data.hostKeyFingerprint }
+              : {}),
             ...(witnessExtra ? { extra: witnessExtra } : {}),
             highestSeenEpoch: incomingEpoch,
             activeHostSessionId: data.activeHostSessionId,
@@ -573,10 +687,22 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
       // 0c. Handle EPOCH_SUPERSEDED (Fencing Suppression)
       if (data.type === 'epoch_superseded') {
         if (data.sender === signaling?.clientId) return
+        if (isForeignAuthorityForActiveHost(data.hostUserId ?? data.userId, data.authoritativeEventId)) {
+          log.warn(
+            `[Security] Ignored foreign epoch_superseded (hostUserId=${data.hostUserId ?? data.userId}, eventId=${data.authoritativeEventId})`
+          )
+          return
+        }
         const supersededEpoch = Number(data.currentEpoch ?? data.hostEpoch ?? 0) || 0
         const activeSess = String(data.activeHostSessionId || data.sender || '')
         const activeDev = data.activeHostDeviceId ? String(data.activeHostDeviceId) : undefined
         if (supersededEpoch <= 0) return
+        if (!isValidIncomingEpoch(supersededEpoch) || isSuspiciousEpochJump(supersededEpoch, effectiveHighestSeenEpoch(), data)) {
+          log.warn(
+            `[Security] Rejected suspicious epoch_superseded jump (${supersededEpoch} vs known ${effectiveHighestSeenEpoch()})`
+          )
+          return
+        }
 
         const shouldYield =
           supersededEpoch > localEpoch || (isProbing && supersededEpoch >= localEpoch)
@@ -674,6 +800,18 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
         }
         // Default omitted legacy hostEpoch to 1 (never localEpoch) so epoch >= 2 hosts fence legacy packets while preserving epoch-1 tie-break tests.
         const incomingEpoch = hasIncomingEpoch ? parsedEpoch : 1
+        if (isForeignAuthorityForActiveHost(data.hostUserId ?? data.userId, data.authoritativeEventId)) {
+          log.warn(
+            `[Security] Ignored foreign ${data.type} (userId=${data.hostUserId ?? data.userId}, eventId=${data.authoritativeEventId})`
+          )
+          return
+        }
+        if (hasIncomingEpoch && isSuspiciousEpochJump(incomingEpoch, effectiveHighestSeenEpoch(), data)) {
+          log.warn(
+            `[Security] Rejected suspicious ${data.type} epoch jump (${incomingEpoch} vs known ${effectiveHighestSeenEpoch()})`
+          )
+          return
+        }
         const incomingDeviceId = String(data.deviceId ?? '')
         const incomingSessionId = String(data.hostSessionId ?? '')
 
@@ -771,6 +909,18 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
           log.warn(`[Fencing] Dropped host_takeover with invalid hostEpoch='${String(data.hostEpoch)}' from ${data.sender}`)
           return
         }
+        if (isForeignAuthorityForActiveHost(data.hostUserId ?? data.userId, data.authoritativeEventId)) {
+          log.warn(
+            `[Security] Ignored foreign host_takeover (userId=${data.hostUserId ?? data.userId}, eventId=${data.authoritativeEventId})`
+          )
+          return
+        }
+        if (hasIncomingEpoch && isSuspiciousEpochJump(incomingEpoch, effectiveHighestSeenEpoch(), data)) {
+          log.warn(
+            `[Security] Rejected suspicious host_takeover epoch jump (${incomingEpoch} vs known ${effectiveHighestSeenEpoch()})`
+          )
+          return
+        }
         const incomingDeviceId = String(data.deviceId ?? '')
         const incomingSessionId = String(data.newHostSessionId ?? '')
 
@@ -853,7 +1003,12 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
     isProbing = true
 
     const lastBeacon = signaling.getLastReceivedBeacon?.()
-    if (lastBeacon && typeof lastBeacon.hostEpoch === 'number') {
+    if (
+      lastBeacon &&
+      typeof lastBeacon.hostEpoch === 'number' &&
+      !isForeignAuthorityForActiveHost(lastBeacon.hostUserId, lastBeacon.authoritativeEventId) &&
+      !isSuspiciousEpochJump(lastBeacon.hostEpoch, effectiveHighestSeenEpoch(), lastBeacon)
+    ) {
       maxDiscoveredEpoch = Math.max(maxDiscoveredEpoch, lastBeacon.hostEpoch)
       if (lastBeacon.hostDeviceId && lastBeacon.hostDeviceId !== deps.getLocalDeviceId()) {
         discoveredDifferentHostDevice = true
@@ -910,7 +1065,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
         })
 
         deps.updateHostStatus()
-        deps.getSignaling()?.send({
+        sendSignedControl({
           type: 'host_hello',
           hostSessionId: deps.getHostSessionId(),
           hostIpv6: deps.getHostIpv6() || undefined,

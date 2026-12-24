@@ -1,6 +1,6 @@
 # `prometheus-sync` 接口与架构文档 (`API.md`)
 
-> **版本基线**：`prometheus-sync@0.2.0`  
+> **版本基线**：`prometheus-sync@0.3.0`  
 > **仓库地址**：`https://github.com/Lucalmz/Prometheus-sync-core`
 
 ---
@@ -281,6 +281,13 @@ export interface SyncHostAdapters {
   - `pureJsSha256Bytes`、`pureJsSha256`、`pureJsHmacSha256Bytes`、`pureJsPbkdf2Sha256`
 - **ECDH & AES-GCM & SAS**：`generateEcdhKeyPair`、`exportEcdhPublicKey`、`importEcdhPublicKey`、`deriveSharedAesKey`、`encryptSignalingData`（强制 CSPRNG 随机 IV，禁止全零回退）、`decryptSignalingData`、`computeSecurityFingerprint`（远端 `sas_verified` 不得自批准本地 `PENDING_VERIFICATION`，`sas_challenge` 禁止覆写本地指纹）
 - **ECDSA**：`generateEcdsaKeyPair`、`exportEcdsaPublicKey`、`importEcdsaPublicKey`、`signDataEcdsa`、`verifyDataEcdsa`
+- **Host 控制面非对称签名与防劫持 (`v0.3.0`)**：
+  - `computeHostKeyFingerprint(signingPubKey)`（SHA-256 前 16 位小写 hex，纯 JS 同步可用，适合二维码 `&hp=` 指纹钉扎）
+  - `buildHostAuthorityCanonicalPayload(payload)`、`signHostAuthorityPayload(privateKey, payload)`、`verifyHostAuthorityPayload(signingPubKey, payload, signature)`
+  - `SignalingChannel` 对携带 `hostSignature` / `hostSigningPubKey` / `hostKeyFingerprint` 的 `epoch_beacon`、`host_hello`、`host_heartbeat`、`host_takeover`、`epoch_superseded` 强制校验一致性和 ECDSA 签名（失败直接丢弃）
+  - `hostElection` 新增 `MAX_UNVERIFIED_EPOCH_JUMP = 1000` 单步跳变护盾与异源 `hostUserId` / `authoritativeEventId` 拒收栅栏，防止偷窥邀请码的攻击者一包 `hostEpoch = 1e9` 踢下线真 Host
+  - `discoverRoomWitness` 支持可选 `expectedHostKeyFingerprint` 并返回 `signalingReachable`、`beaconOnly`、`hostSignatureVerified`、`hostKeyFingerprint`、`hostKeyMatchesPin`
+  - `epochStore` 新增 `hostKeyFingerprint` 持久化与 `migrateEpochWitnessCode(oldCode, newCode)` 迁移工具
 - **诊断日志 (`logger.ts`)**：`createLogger(tag)`、`setDiagnosticsEnabled(enabled)`、`setDiagnosticsAppName(name)`、`diagnosticLogs`、`clearDiagnosticLogs()`、`exportDiagnosticReport(extraContext?)`
 - **安全解析 (`json.ts`)**：`safeJsonParse<T>(raw, guard?)`
 

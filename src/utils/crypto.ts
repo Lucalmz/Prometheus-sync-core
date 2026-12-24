@@ -771,3 +771,80 @@ export async function verifyDataEcdsa(
     return false
   }
 }
+
+const HOST_AUTHORITY_CANONICAL_KEYS = [
+  'type',
+  'inviteCode',
+  'hostEpoch',
+  'currentEpoch',
+  'hostSessionId',
+  'newHostSessionId',
+  'activeHostSessionId',
+  'oldHostSessionId',
+  'hostDeviceId',
+  'activeHostDeviceId',
+  'deviceId',
+  'hostUserId',
+  'userId',
+  'username',
+  'authoritativeEventId',
+  'eventName',
+  'publishedAt',
+  'ecdhPublicKey',
+  'hostIpv6'
+] as const
+
+/**
+ * Compute a compact 16-hex-char (64-bit) SHA-256 fingerprint of a Host ECDSA SPKI public key.
+ * Uses pureJsSha256 synchronously so QR generation & verification also work in non-secure HTTP LAN contexts.
+ */
+export function computeHostKeyFingerprint(signingPubKey: string): string {
+  const clean = (signingPubKey || '').trim()
+  if (!clean) return ''
+  const bytes = new TextEncoder().encode(clean)
+  return pureJsSha256(bytes).slice(0, 16).toLowerCase()
+}
+
+/**
+ * Build deterministic canonical JSON over Host authority control-plane fields.
+ * Excludes transport envelope metadata (`sender`, `target`, `nonce`, `timestamp`, `signature`,
+ * `hostSignature`, `hostSigningPubKey`, `hostKeyFingerprint`) because SignalingChannel.send()
+ * injects/overwrites `timestamp` and `nonce` AFTER ECDSA signing; freshness and replay protection
+ * over `timestamp`/`nonce` are enforced by the room HMAC signature + NonceLruCache.
+ * `publishedAt` remains included for retained `epoch_beacon` frames.
+ */
+export function buildHostAuthorityCanonicalPayload(payload: Record<string, unknown>): string {
+  const canonical: Record<string, unknown> = {}
+  const keys = [...HOST_AUTHORITY_CANONICAL_KEYS].sort()
+  for (const key of keys) {
+    const val = payload[key]
+    if (val !== undefined) {
+      canonical[key] = val
+    }
+  }
+  return JSON.stringify(canonical)
+}
+
+/**
+ * Sign a Host control-plane frame (`epoch_beacon`, `host_hello`, `host_heartbeat`, `host_takeover`, `epoch_superseded`)
+ * with the Host device's persistent ECDSA P-256 private key so knowing the shared inviteCode alone is insufficient
+ * to impersonate the Host or poison retained beacons.
+ */
+export async function signHostAuthorityPayload(
+  privateKey: CryptoKey,
+  payload: Record<string, unknown>
+): Promise<string> {
+  return await signDataEcdsa(privateKey, buildHostAuthorityCanonicalPayload(payload))
+}
+
+/**
+ * Verify a Host control-plane frame's ECDSA P-256 signature. Returns false on any malformed key/signature.
+ */
+export async function verifyHostAuthorityPayload(
+  signingPubKey: string,
+  payload: Record<string, unknown>,
+  signature: string
+): Promise<boolean> {
+  if (!signingPubKey || !signature) return false
+  return await verifyDataEcdsa(signingPubKey, buildHostAuthorityCanonicalPayload(payload), signature)
+}

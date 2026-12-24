@@ -93,6 +93,12 @@ export interface EpochBeaconPayload {
   publishedAt: number
   sender: string
   signature?: string
+  /** Optional Host ECDSA P-256 SPKI public key (Base64) for asymmetric beacon authentication. */
+  hostSigningPubKey?: string
+  /** Optional 16-hex-char SHA-256 fingerprint of hostSigningPubKey for QR pin verification. */
+  hostKeyFingerprint?: string
+  /** Optional ECDSA P-256 signature over buildHostAuthorityCanonicalPayload(beacon). */
+  hostSignature?: string
 }
 
 // --- Control & CRDT DataChannel Frames ---

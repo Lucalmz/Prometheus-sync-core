@@ -15,7 +15,10 @@ import {
 import type { DataChannelSender } from '../transport/dataChannelSender'
 import {
   generateEcdhKeyPair,
-  exportEcdhPublicKey
+  exportEcdhPublicKey,
+  computeHostKeyFingerprint,
+  signHostAuthorityPayload,
+  hasSubtleCrypto
 } from '../utils/crypto'
 
 import type { WebRtcCallbacks, WebRtcService, ClientEntry } from './types'
@@ -79,6 +82,32 @@ export function createWebRtcService<
   let localEcdhPubHex = ''
   let localDeviceId = ''
   let localDeviceIdentity: SyncDeviceIdentity | null = null
+
+  async function attachHostAuthoritySignature(
+    payload: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    const signingPriv = localDeviceIdentity?.signingKeyPair?.privateKey
+    const signingPub = localDeviceIdentity?.signingPubKey?.trim()
+    if (!signingPriv || !signingPub || !hasSubtleCrypto()) {
+      return payload
+    }
+    const fingerprint = computeHostKeyFingerprint(signingPub)
+    if (!fingerprint) {
+      return payload
+    }
+    try {
+      const hostSignature = await signHostAuthorityPayload(signingPriv, payload)
+      return {
+        ...payload,
+        hostSigningPubKey: signingPub,
+        hostKeyFingerprint: fingerprint,
+        hostSignature
+      }
+    } catch (err) {
+      log.warn('Failed to attach Host ECDSA signature to control frame:', err)
+      return payload
+    }
+  }
 
   // Client mode state
   let clientPc: RTCPeerConnection | null = null
@@ -863,6 +892,7 @@ export function createWebRtcService<
     onHostClockAlignWithWitnesses: (witnessPts) => {
       getCalibratedClock().alignHostWithWitnesses(witnessPts)
     },
+    attachHostAuthoritySignature,
     resolveCurrentUsername,
     resolveCurrentUserId,
     getClientPc: () => clientPc,
@@ -1222,17 +1252,43 @@ export function createWebRtcService<
           activeHostDeviceId: isHostMode ? localDeviceId : undefined
         })
         if (isHostMode && signaling?.isConnected()) {
-          void signaling
-            .publishEpochBeacon({
-              inviteCode: code,
-              hostEpoch: ep,
-              hostSessionId,
-              hostDeviceId: localDeviceId,
-              hostUserId: meta.hostId || resolveCurrentUserId(),
-              authoritativeEventId: meta.id,
-              eventName: meta.name || '',
-              ...(metaExtra ? { extra: metaExtra } : {})
-            })
+          const baseBeacon: Record<string, unknown> = {
+            type: 'epoch_beacon',
+            inviteCode: code,
+            hostEpoch: ep,
+            hostSessionId,
+            hostDeviceId: localDeviceId,
+            hostUserId: meta.hostId || resolveCurrentUserId(),
+            authoritativeEventId: meta.id,
+            eventName: meta.name || '',
+            publishedAt: Date.now(),
+            ...(metaExtra ? { extra: metaExtra } : {})
+          }
+          void attachHostAuthoritySignature(baseBeacon)
+            .then((signedBeacon) =>
+              signaling?.publishEpochBeacon({
+                inviteCode: code,
+                hostEpoch: ep,
+                hostSessionId,
+                hostDeviceId: localDeviceId,
+                hostUserId: meta.hostId || resolveCurrentUserId(),
+                authoritativeEventId: meta.id,
+                eventName: meta.name || '',
+                ...(metaExtra ? { extra: metaExtra } : {}),
+                ...(typeof signedBeacon.hostSigningPubKey === 'string'
+                  ? { hostSigningPubKey: signedBeacon.hostSigningPubKey }
+                  : {}),
+                ...(typeof signedBeacon.hostKeyFingerprint === 'string'
+                  ? { hostKeyFingerprint: signedBeacon.hostKeyFingerprint }
+                  : {}),
+                ...(typeof signedBeacon.hostSignature === 'string'
+                  ? { hostSignature: signedBeacon.hostSignature }
+                  : {}),
+                ...(typeof signedBeacon.publishedAt === 'number'
+                  ? { publishedAt: signedBeacon.publishedAt }
+                  : {})
+              })
+            )
             .catch(() => {})
         }
       }

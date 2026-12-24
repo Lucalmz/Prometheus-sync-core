@@ -6,7 +6,10 @@ import {
   verifySignalingPayload,
   generateNonce,
   NonceLruCache,
-  deriveSignalingTopicHash
+  deriveSignalingTopicHash,
+  computeHostKeyFingerprint,
+  verifyHostAuthorityPayload,
+  hasSubtleCrypto
 } from '../utils/crypto'
 import {
   ALLOWED_SIGNAL_TYPES,
@@ -717,13 +720,79 @@ export class SignalingChannel {
       }
     }
 
+    if (this.hasOptionalHostAuthorityFields(msg as unknown as Record<string, any>)) {
+      const hostAuthOk = await this.verifyOptionalHostAuthorityFields(msg as unknown as Record<string, any>, 'epoch_beacon')
+      if (!hostAuthOk) {
+        return
+      }
+    }
+
     this.lastReceivedBeacon = msg
     log.info(`<- Received retained epoch_beacon (epoch=${msg.hostEpoch}, eventId=${msg.authoritativeEventId}, hostUserId=${msg.hostUserId})`)
     await this.epochBeaconCallback?.(msg)
   }
 
+  /**
+   * Verify optional asymmetric Host ECDSA P-256 authority fields on control frames.
+   * Why: Knowing the shared inviteCode lets any eavesdropper compute the room HMAC;
+   * whenever a control frame carries hostSignature/hostSigningPubKey/hostKeyFingerprint,
+   * enforce cryptographic consistency and attach a non-enumerable `_hostSignatureVerified`
+   * marker so election and discovery can distinguish authenticated Host frames from room-HMAC-only frames.
+   */
+  private hasOptionalHostAuthorityFields(msg: Record<string, any>): boolean {
+    return Boolean(
+      (typeof msg.hostSigningPubKey === 'string' && msg.hostSigningPubKey.trim()) ||
+        (typeof msg.hostKeyFingerprint === 'string' && msg.hostKeyFingerprint.trim()) ||
+        (typeof msg.hostSignature === 'string' && msg.hostSignature.trim())
+    )
+  }
+
+  private async verifyOptionalHostAuthorityFields(msg: Record<string, any>, label: string): Promise<boolean> {
+    const pub = typeof msg.hostSigningPubKey === 'string' ? msg.hostSigningPubKey.trim() : ''
+    const fp = typeof msg.hostKeyFingerprint === 'string' ? msg.hostKeyFingerprint.trim().toLowerCase() : ''
+    const sig = typeof msg.hostSignature === 'string' ? msg.hostSignature.trim() : ''
+
+    const hasAny = Boolean(pub || fp || sig)
+    if (!hasAny) return true
+
+    if (sig && !pub) {
+      log.warn(`[Security] Dropped ${label} from ${msg.sender}: hostSignature present without hostSigningPubKey`)
+      return false
+    }
+    if (pub) {
+      const derivedFp = computeHostKeyFingerprint(pub)
+      if (!derivedFp) {
+        log.warn(`[Security] Dropped ${label} from ${msg.sender}: invalid hostSigningPubKey`)
+        return false
+      }
+      if (fp && fp !== derivedFp) {
+        log.warn(`[Security] Dropped ${label} from ${msg.sender}: hostKeyFingerprint mismatch`)
+        return false
+      }
+      if (sig && hasSubtleCrypto()) {
+        const verified = await verifyHostAuthorityPayload(pub, msg, sig)
+        if (!verified) {
+          log.warn(`[Security] Dropped ${label} from ${msg.sender}: invalid Host ECDSA signature`)
+          return false
+        }
+        // Mark via non-enumerable property so it never leaks into JSON serialization or extra metadata.
+        Object.defineProperty(msg, '_hostSignatureVerified', {
+          value: true,
+          enumerable: false,
+          configurable: true
+        })
+        if (!fp) {
+          msg.hostKeyFingerprint = derivedFp
+        }
+      }
+    }
+    return true
+  }
+
   async publishEpochBeacon(
-    beacon: Omit<EpochBeaconPayload, 'type' | 'sender' | 'signature' | 'publishedAt'>
+    beacon: Omit<EpochBeaconPayload, 'type' | 'sender' | 'signature' | 'publishedAt'> & {
+      publishedAt?: number
+    }
   ): Promise<void> {
     if (!this.beaconTopic) {
       await this.initTopic()
@@ -734,7 +803,12 @@ export class SignalingChannel {
       ...beacon,
       type: 'epoch_beacon',
       sender: this.clientId,
-      publishedAt: Date.now()
+      // Why: ECDSA host authority signatures bind `publishedAt`, so preserve a caller-supplied
+      // finite timestamp instead of overwriting it with Date.now() and breaking verification.
+      publishedAt:
+        typeof beacon.publishedAt === 'number' && Number.isFinite(beacon.publishedAt)
+          ? beacon.publishedAt
+          : Date.now()
     }
     if (sanitizedExtra) {
       payload.extra = sanitizedExtra
@@ -864,6 +938,19 @@ export class SignalingChannel {
     if (!hasAllowedType && !hasSdpPayload) {
       log.warn(`[Security] Dropped unknown signaling message structure from ${msg.sender}: type=${msg.type}, keys=${Object.keys(msg).join(',')}`)
       return
+    }
+
+    if (
+      (msg.type === 'host_hello' ||
+        msg.type === 'host_heartbeat' ||
+        msg.type === 'host_takeover' ||
+        msg.type === 'epoch_superseded') &&
+      this.hasOptionalHostAuthorityFields(msg)
+    ) {
+      const hostAuthOk = await this.verifyOptionalHostAuthorityFields(msg, msg.type)
+      if (!hostAuthOk) {
+        return
+      }
     }
 
     const signalDesc = msg.type || (msg.offer ? 'offer' : msg.answer ? 'answer' : msg.candidate ? 'candidate' : 'sdp')

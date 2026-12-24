@@ -22,6 +22,7 @@ export interface EventEpochWitnessRecord {
   authoritativeEventId: string
   eventName: string
   hostUserId: string
+  hostKeyFingerprint?: string
   extra?: Record<string, unknown>
   highestSeenEpoch: number
   activeHostSessionId?: string
@@ -67,6 +68,10 @@ const KNOWN_WITNESS_CORE_KEYS = new Set([
   'ticket',
   'token',
   'authCode',
+  'hostSigningPubKey',
+  'hostKeyFingerprint',
+  'hostSignature',
+  'expectedHostKeyFingerprint',
   '__proto__',
   'constructor',
   'prototype'
@@ -147,6 +152,9 @@ export function getEpochWitnessRecord(inviteCode: string): EventEpochWitnessReco
       authoritativeEventId: typeof parsed.authoritativeEventId === 'string' ? parsed.authoritativeEventId : '',
       eventName: typeof parsed.eventName === 'string' ? parsed.eventName : '',
       hostUserId: typeof parsed.hostUserId === 'string' ? parsed.hostUserId : '',
+      ...(typeof parsed.hostKeyFingerprint === 'string' && parsed.hostKeyFingerprint.trim()
+        ? { hostKeyFingerprint: parsed.hostKeyFingerprint.trim().toLowerCase() }
+        : {}),
       ...(extra ? { extra } : {}),
       highestSeenEpoch:
         typeof parsed.highestSeenEpoch === 'number' &&
@@ -224,11 +232,20 @@ export function saveEpochWitnessRecord(
     }
   }) ?? {}
 
+  const cleanIncomingFingerprint =
+    typeof incoming.hostKeyFingerprint === 'string' ? incoming.hostKeyFingerprint.trim().toLowerCase() : ''
+  // Preserve previously learned Host key fingerprint if an update omits it.
+  const hostKeyFingerprint =
+    shouldUpdateActiveHost && cleanIncomingFingerprint
+      ? cleanIncomingFingerprint
+      : prev?.hostKeyFingerprint || cleanIncomingFingerprint || undefined
+
   const merged: EventEpochWitnessRecord = {
     inviteCode: normalizedCode,
     authoritativeEventId,
     eventName,
     hostUserId,
+    ...(hostKeyFingerprint ? { hostKeyFingerprint } : {}),
     ...(Object.keys(mergedExtra).length > 0 ? { extra: mergedExtra } : {}),
     highestSeenEpoch,
     activeHostSessionId,
@@ -241,6 +258,34 @@ export function saveEpochWitnessRecord(
       localStorage.setItem(getEpochStorageKey(normalizedCode), JSON.stringify(merged))
     } catch {
       // Ignore storage quota errors
+    }
+  }
+  return merged
+}
+
+/**
+ * Deterministically migrate a persisted epoch witness record from a legacy invite code
+ * to its upgraded checksummed invite code and remove the obsolete storage key.
+ */
+export function migrateEpochWitnessCode(oldInviteCode: string, newInviteCode: string): EventEpochWitnessRecord | null {
+  const oldCode = (oldInviteCode || '').trim().toUpperCase()
+  const newCode = (newInviteCode || '').trim().toUpperCase()
+  if (!oldCode || !newCode || oldCode === newCode) {
+    return getEpochWitnessRecord(newCode)
+  }
+  const prev = getEpochWitnessRecord(oldCode)
+  if (!prev) {
+    return getEpochWitnessRecord(newCode)
+  }
+  const merged = saveEpochWitnessRecord({
+    ...prev,
+    inviteCode: newCode
+  })
+  if (typeof localStorage !== 'undefined') {
+    try {
+      localStorage.removeItem(getEpochStorageKey(oldCode))
+    } catch {
+      // Ignore storage removal errors
     }
   }
   return merged

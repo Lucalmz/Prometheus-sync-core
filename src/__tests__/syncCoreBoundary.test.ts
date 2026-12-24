@@ -263,14 +263,17 @@ describe('Sync Core Boundary, Namespace Isolation & Standalone Runtime', () => {
     expect(mockRtc.updateCallbacks).toHaveBeenCalledTimes(1)
     capturedCallbacks = mockRtc.updateCallbacks.mock.calls[0]![0]
 
-    // Standby SAS suppression
+    // Standby SAS suppression: suppress stale host-side scout prompts, but surface active Host ('host')
+    // verification so Standby CRDT sync cannot deadlock in PENDING_VERIFICATION on device user switch.
     standby = true
-    capturedCallbacks.onSasVerificationRequired({ peerId: 'host', username: 'Host' }, '111-222')
+    capturedCallbacks.onSasVerificationRequired({ peerId: 'scout-1', username: 'Scout' }, '000-111')
     expect(onSasVerificationRequired).not.toHaveBeenCalled()
-
-    standby = false
     capturedCallbacks.onSasVerificationRequired({ peerId: 'host', username: 'Host' }, '111-222')
     expect(onSasVerificationRequired).toHaveBeenCalledTimes(1)
+
+    standby = false
+    capturedCallbacks.onSasVerificationRequired({ peerId: 'scout-1', username: 'Scout' }, '000-111')
+    expect(onSasVerificationRequired).toHaveBeenCalledTimes(2)
 
     // Initial connect triggers full sync pipeline
     const hub = runtime.getCrdtHub()!
