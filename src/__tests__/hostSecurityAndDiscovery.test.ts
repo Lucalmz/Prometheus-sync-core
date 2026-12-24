@@ -386,16 +386,16 @@ describe('Host Authority ECDSA Signing, Anti-Hijack Epoch Fencing & Room Discove
     expect(emptyRes.beaconOnly).toBe(false)
     expect(emptyRes.hostKeyMatchesPin).toBeNull()
 
-    // 3. Beacon-only with mismatched QR pin MUST NOT poison local epoch store
-    const pinPromise = discoverRoomWitness({
-      inviteCode: 'PINRM12',
-      timeoutMs: 80,
-      expectedHostKeyFingerprint: 'aaaaaaaaaaaaaaaa'
-    })
-    await vi.waitFor(() => expect(createdMqttClients.length).toBe(3))
-    const pinMqtt = createdMqttClients[2]!
-    const pinBeaconTopic = pinMqtt.subscribed.find((t) => t.endsWith('/epoch-beacon'))!
-    await pinMqtt.emitMessage(pinBeaconTopic, {
+    // 3. Beacon-only with mismatched ECDSA-signed QR pin MUST NOT poison local epoch store
+    const evilKeyPair = await generateEcdsaKeyPair()
+    const evilPub = await exportEcdsaPublicKey(evilKeyPair.publicKey)
+    const evilFp = computeHostKeyFingerprint(evilPub)
+    const legitKeyPair = await generateEcdsaKeyPair()
+    const legitPub = await exportEcdsaPublicKey(legitKeyPair.publicKey)
+    const legitFp = computeHostKeyFingerprint(legitPub)
+    expect(evilFp).not.toBe(legitFp)
+
+    const evilBeacon: any = {
       type: 'epoch_beacon',
       inviteCode: 'PINRM12',
       hostEpoch: 2,
@@ -404,13 +404,28 @@ describe('Host Authority ECDSA Signing, Anti-Hijack Epoch Fencing & Room Discove
       hostUserId: 'mallory',
       authoritativeEventId: 'uuid-evil',
       eventName: 'Spoofed Room',
-      hostKeyFingerprint: 'bbbbbbbbbbbbbbbb',
       publishedAt: Date.now(),
-      sender: 'evil-sender'
+      sender: 'evil-sender',
+      hostSigningPubKey: evilPub,
+      hostKeyFingerprint: evilFp
+    }
+    // Pre-sign before opening the discovery window so parallel test load cannot expire timeoutMs
+    // before emitMessage delivers the signed beacon.
+    evilBeacon.hostSignature = await signHostAuthorityPayload(evilKeyPair.privateKey, evilBeacon)
+
+    const pinPromise = discoverRoomWitness({
+      inviteCode: 'PINRM12',
+      timeoutMs: 250,
+      expectedHostKeyFingerprint: legitFp
     })
+    await vi.waitFor(() => expect(createdMqttClients.length).toBe(3))
+    const pinMqtt = createdMqttClients[2]!
+    const pinBeaconTopic = pinMqtt.subscribed.find((t) => t.endsWith('/epoch-beacon'))!
+    await pinMqtt.emitMessage(pinBeaconTopic, evilBeacon)
     const pinRes = await pinPromise
     expect(pinRes.signalingReachable).toBe(true)
     expect(pinRes.hostKeyMatchesPin).toBe(false)
+    expect(pinRes.hostKeyFingerprint).toBe(evilFp)
     expect(getEpochWitnessRecord('PINRM12')).toBeNull()
 
     // 4. migrateEpochWitnessCode moves legacy record and deletes old key
@@ -577,5 +592,316 @@ describe('Host Authority ECDSA Signing, Anti-Hijack Epoch Fencing & Room Discove
 
     sender.close()
     receiver.close()
+  })
+
+  it('rejects signature-stripped epoch_beacon and host_heartbeat carrying a forged hostKeyFingerprint matching QR pin', async () => {
+    ;(globalThis as any).__TEST_ALLOW_UNSIGNED_SIGNALING__ = false
+    const keyPair = await generateEcdsaKeyPair()
+    const pub = await exportEcdsaPublicKey(keyPair.publicKey)
+    const fp = computeHostKeyFingerprint(pub)
+    const hmacKey = await deriveHmacKey('STRIP7A')
+
+    const discPromise = discoverRoomWitness({
+      inviteCode: 'STRIP7A',
+      timeoutMs: 90,
+      expectedHostKeyFingerprint: fp
+    })
+    await vi.waitFor(() => expect(createdMqttClients.length).toBeGreaterThan(0))
+    const mqtt = createdMqttClients[createdMqttClients.length - 1]!
+    const mainTopic = mqtt.subscribed.find((t) => !t.endsWith('/epoch-beacon'))!
+    const beaconTopic = mqtt.subscribed.find((t) => t.endsWith('/epoch-beacon'))!
+
+    // 1. Signature-stripped epoch_beacon keeping only hostKeyFingerprint (no hostSignature/hostSigningPubKey)
+    const strippedBeacon: any = {
+      type: 'epoch_beacon',
+      inviteCode: 'STRIP7A',
+      hostEpoch: 2,
+      hostSessionId: 'spoof-s',
+      hostDeviceId: 'spoof-d',
+      hostUserId: 'mallory',
+      authoritativeEventId: 'uuid-spoof',
+      eventName: 'Spoofed Stripped',
+      hostKeyFingerprint: fp,
+      publishedAt: Date.now(),
+      sender: 'spoof-sender'
+    }
+    strippedBeacon.signature = await signSignalingPayload(hmacKey, strippedBeacon)
+    await mqtt.emitMessage(beaconTopic, strippedBeacon)
+
+    // 2. Signature-stripped host_heartbeat carrying hostSigningPubKey + hostKeyFingerprint but omitting hostSignature
+    const strippedBeat: any = {
+      type: 'host_heartbeat',
+      hostSessionId: 'spoof-s',
+      deviceId: 'spoof-d',
+      userId: 'mallory',
+      hostEpoch: 2,
+      hostSigningPubKey: pub,
+      hostKeyFingerprint: fp,
+      timestamp: Date.now(),
+      nonce: 'n-strip-1',
+      sender: 'spoof-sender'
+    }
+    strippedBeat.signature = await signSignalingPayload(hmacKey, strippedBeat)
+    await mqtt.emitMessage(mainTopic, strippedBeat)
+
+    const res = await discPromise
+    expect(res.signalingReachable).toBe(true)
+    expect(res.hostSignatureVerified).toBe(false)
+    expect(res.hostKeyMatchesPin).not.toBe(true)
+    expect(res.hasLiveHost).toBe(false)
+    expect(getEpochWitnessRecord('STRIP7A')).toBeNull()
+  })
+
+  it('signs immediate host_discovery heartbeat reply so pinned LAN discovery succeeds without a retained beacon', async () => {
+    ;(globalThis as any).__TEST_ALLOW_UNSIGNED_SIGNALING__ = false
+    relayMqttBus = true
+    const keyPair = await generateEcdsaKeyPair()
+    const pub = await exportEcdsaPublicKey(keyPair.publicKey)
+    const fp = computeHostKeyFingerprint(pub)
+    configureSyncHostAdapters({
+      trust: {
+        getOrCreateDeviceIdentity: vi.fn().mockResolvedValue({
+          deviceId: 'dev-lan-host',
+          keyPair: null,
+          publicKeyHex: '',
+          signingKeyPair: keyPair,
+          signingPubKey: pub,
+          createdAt: Date.now()
+        })
+      }
+    })
+
+    const onHostPromoted = vi.fn()
+    const hostSvc = createWebRtcService({
+      onStatusChange: vi.fn(),
+      onRecordsReceived: vi.fn().mockResolvedValue([]),
+      onAckReceived: vi.fn(),
+      onRequestSync: vi.fn(),
+      onHostPromoted
+    })
+    await hostSvc.host(
+      'LANDSC7',
+      { id: 'uuid-landsc', name: 'LAN Discovery Event', inviteCode: 'LANDSC7', hostId: 'alice' },
+      'Alice',
+      'alice'
+    )
+    await vi.waitFor(() => expect(onHostPromoted).toHaveBeenCalled(), { timeout: 2000 })
+
+    // Simulate no retained beacon (pure LAN WS): clear local witness cache on a separate logical probe
+    const discRes = await discoverRoomWitness({
+      inviteCode: 'LANDSC7',
+      timeoutMs: 120,
+      expectedHostKeyFingerprint: fp
+    })
+    expect(discRes.hasLiveHost).toBe(true)
+    expect(discRes.hostSignatureVerified).toBe(true)
+    expect(discRes.hostKeyMatchesPin).toBe(true)
+    expect(discRes.hostKeyFingerprint).toBe(fp)
+    expect(discRes.authoritativeEventId).toBe('uuid-landsc')
+
+    hostSvc.disconnect()
+  })
+
+  it('prevents unverified epoch_witness with bogus fingerprint from causing pin_mismatch against a validly signed Host', async () => {
+    ;(globalThis as any).__TEST_ALLOW_UNSIGNED_SIGNALING__ = false
+    const keyPair = await generateEcdsaKeyPair()
+    const pub = await exportEcdsaPublicKey(keyPair.publicKey)
+    const fp = computeHostKeyFingerprint(pub)
+    const hmacKey = await deriveHmacKey('WITPIN7')
+
+    const discPromise = discoverRoomWitness({
+      inviteCode: 'WITPIN7',
+      timeoutMs: 150,
+      expectedHostKeyFingerprint: fp
+    })
+    await vi.waitFor(() => expect(createdMqttClients.length).toBeGreaterThan(0))
+    const mqtt = createdMqttClients[createdMqttClients.length - 1]!
+    const mainTopic = mqtt.subscribed.find((t) => !t.endsWith('/epoch-beacon'))!
+
+    // 1. Rogue peer emits unverified epoch_witness with bogus fingerprint
+    const rogueWitness: any = {
+      type: 'epoch_witness',
+      inviteCode: 'WITPIN7',
+      highestEpoch: 2,
+      authoritativeEventId: 'uuid-rogue',
+      eventName: 'Rogue Witness',
+      hostUserId: 'mallory',
+      hostKeyFingerprint: '0000000000000000',
+      timestamp: Date.now(),
+      nonce: 'n-rogue-w1',
+      sender: 'rogue-peer'
+    }
+    rogueWitness.signature = await signSignalingPayload(hmacKey, rogueWitness)
+    await mqtt.emitMessage(mainTopic, rogueWitness)
+
+    // 2. Real Host replies with validly signed host_heartbeat matching expected pin
+    const realBeat: any = {
+      type: 'host_heartbeat',
+      hostSessionId: 'real-s1',
+      deviceId: 'real-dev',
+      userId: 'alice',
+      hostEpoch: 2,
+      timestamp: Date.now(),
+      nonce: 'n-real-hb1',
+      sender: 'real-host'
+    }
+    realBeat.hostSigningPubKey = pub
+    realBeat.hostKeyFingerprint = fp
+    realBeat.hostSignature = await signHostAuthorityPayload(keyPair.privateKey, realBeat)
+    realBeat.signature = await signSignalingPayload(hmacKey, realBeat)
+    await mqtt.emitMessage(mainTopic, realBeat)
+
+    const res = await discPromise
+    expect(res.hostSignatureVerified).toBe(true)
+    expect(res.hostKeyMatchesPin).toBe(true)
+    expect(res.hostKeyFingerprint).toBe(fp)
+    expect(res.hasLiveHost).toBe(true)
+  })
+
+  it('client session blocks unverified huge hostEpoch jumps on host_heartbeat and epoch_superseded', async () => {
+    const clientSvc = createWebRtcService({
+      onStatusChange: vi.fn(),
+      onRecordsReceived: vi.fn().mockResolvedValue([]),
+      onAckReceived: vi.fn(),
+      onRequestSync: vi.fn()
+    })
+    await clientSvc.join('CLIDOSC', 'Bob', 'bob')
+    const mqtt = createdMqttClients[createdMqttClients.length - 1]!
+    const mainTopic = mqtt.subscribed.find((t) => !t.endsWith('/epoch-beacon'))!
+
+    // Positive precondition: room starts with no poisoned epoch record
+    expect(getEpochWitnessRecord('CLIDOSC')).toBeNull()
+
+    // Unverified huge jump via host_heartbeat and epoch_superseded must be rejected
+    await mqtt.emitMessage(mainTopic, {
+      type: 'host_heartbeat',
+      sender: 'evil-sender',
+      hostSessionId: 'dos-s1',
+      deviceId: 'evil-dev',
+      userId: 'mallory',
+      hostEpoch: MAX_UNVERIFIED_EPOCH_JUMP + 500
+    })
+    await mqtt.emitMessage(mainTopic, {
+      type: 'epoch_superseded',
+      sender: 'evil-sender',
+      currentEpoch: MAX_VALID_HOST_EPOCH,
+      activeHostSessionId: 'dos-s2',
+      activeHostDeviceId: 'evil-dev'
+    })
+    expect(getEpochWitnessRecord('CLIDOSC')).toBeNull()
+
+    // Real Host at hostEpoch=1 is still accepted normally
+    await mqtt.emitMessage(mainTopic, {
+      type: 'host_heartbeat',
+      sender: 'real-host-sender',
+      hostSessionId: 'real-s1',
+      deviceId: 'real-dev',
+      userId: 'alice',
+      hostEpoch: 1
+    })
+    expect(getEpochWitnessRecord('CLIDOSC')?.highestSeenEpoch).toBe(1)
+    expect(getEpochWitnessRecord('CLIDOSC')?.activeHostSessionId).toBe('real-s1')
+
+    clientSvc.disconnect()
+  })
+
+  it('preserves _hostAuthorityFieldsPresent for plain-HTTP LAN pinned discovery without WebCrypto', async () => {
+    // Generate real ECDSA keypair and sign both beacons while SubtleCrypto is still active
+    const keyPair = await generateEcdsaKeyPair()
+    const pub = await exportEcdsaPublicKey(keyPair.publicKey)
+    const fp = computeHostKeyFingerprint(pub)
+    const hmacKey = await deriveHmacKey('LANPIN7')
+
+    const validBeacon: any = {
+      type: 'epoch_beacon',
+      inviteCode: 'LANPIN7',
+      hostEpoch: 2,
+      hostSessionId: 'lan-s1',
+      hostDeviceId: 'lan-dev',
+      hostUserId: 'alice',
+      authoritativeEventId: 'uuid-lan-pin',
+      eventName: 'Plain HTTP LAN',
+      publishedAt: Date.now(),
+      sender: 'lan-host',
+      hostSigningPubKey: pub,
+      hostKeyFingerprint: fp
+    }
+    validBeacon.hostSignature = await signHostAuthorityPayload(keyPair.privateKey, validBeacon)
+    validBeacon.signature = await signSignalingPayload(hmacKey, validBeacon)
+
+    const strippedBeacon: any = { ...validBeacon }
+    delete strippedBeacon.hostSignature
+    strippedBeacon.signature = await signSignalingPayload(hmacKey, strippedBeacon)
+
+    const origDesc = Object.getOwnPropertyDescriptor(globalThis.crypto, 'subtle')
+    Object.defineProperty(globalThis.crypto, 'subtle', { value: undefined, configurable: true })
+    try {
+      // 1. Signed full-field beacon passes plain-HTTP LAN pinned discovery via _hostAuthorityFieldsPresent
+      const beforeOkLen = createdMqttClients.length
+      const okPromise = discoverRoomWitness({
+        inviteCode: 'LANPIN7',
+        timeoutMs: 120,
+        expectedHostKeyFingerprint: fp
+      })
+      await vi.waitFor(() => expect(createdMqttClients.length).toBeGreaterThan(beforeOkLen))
+      const okMqtt = createdMqttClients[createdMqttClients.length - 1]!
+      const okBeaconTopic = okMqtt.subscribed.find((t) => t.endsWith('/epoch-beacon'))!
+      await okMqtt.emitMessage(okBeaconTopic, validBeacon)
+      const okRes = await okPromise
+      expect(okRes.hostKeyMatchesPin).toBe(true)
+      expect(okRes.authoritativeEventId).toBe('uuid-lan-pin')
+
+      // 2. Signature-stripped beacon fails closed even without WebCrypto
+      localStorage.removeItem('sp27_epoch_LANPIN7')
+      const beforeBadLen = createdMqttClients.length
+      const badPromise = discoverRoomWitness({
+        inviteCode: 'LANPIN7',
+        timeoutMs: 120,
+        expectedHostKeyFingerprint: fp
+      })
+      await vi.waitFor(() => expect(createdMqttClients.length).toBeGreaterThan(beforeBadLen))
+      const badMqtt = createdMqttClients[createdMqttClients.length - 1]!
+      const badBeaconTopic = badMqtt.subscribed.find((t) => t.endsWith('/epoch-beacon'))!
+      await badMqtt.emitMessage(badBeaconTopic, strippedBeacon)
+      const badRes = await badPromise
+      expect(badRes.hostKeyMatchesPin).not.toBe(true)
+      expect(badRes.authoritativeEventId).toBe('')
+    } finally {
+      if (origDesc) {
+        Object.defineProperty(globalThis.crypto, 'subtle', origDesc)
+      }
+    }
+  })
+
+  it('fails closed when an unsigned epoch_witness omitting hostKeyFingerprint responds to a pinned discovery', async () => {
+    const hmacKey = await deriveHmacKey('UNSIGW7')
+    const discPromise = discoverRoomWitness({
+      inviteCode: 'UNSIGW7',
+      timeoutMs: 120,
+      expectedHostKeyFingerprint: 'aabbccddeeff0011'
+    })
+    await vi.waitFor(() => expect(createdMqttClients.length).toBeGreaterThan(0))
+    const mqtt = createdMqttClients[createdMqttClients.length - 1]!
+    const mainTopic = mqtt.subscribed.find((t) => !t.endsWith('/epoch-beacon'))!
+
+    const unsignedWitness: any = {
+      type: 'epoch_witness',
+      inviteCode: 'UNSIGW7',
+      highestEpoch: 2,
+      authoritativeEventId: '11111111-2222-3333-4444-555555555555',
+      eventName: 'Spoofed Unsigned Room',
+      hostUserId: 'mallory',
+      timestamp: Date.now(),
+      nonce: 'n-unsig-w1',
+      sender: 'attacker-peer'
+    }
+    unsignedWitness.signature = await signSignalingPayload(hmacKey, unsignedWitness)
+    await mqtt.emitMessage(mainTopic, unsignedWitness)
+
+    const res = await discPromise
+    expect(res.hostKeyMatchesPin).toBe(false)
+    expect(res.authoritativeEventId).toBe('')
+    expect(res.found).toBe(false)
+    expect(getEpochWitnessRecord('UNSIGW7')).toBeNull()
   })
 })

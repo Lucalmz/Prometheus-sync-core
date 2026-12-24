@@ -127,14 +127,14 @@ const positivePoints = computed(() =>
         'RTT-calibrated monotonic clock + HLC future-skew guard',
         'Desktop Host-Star topology + retained Epoch Fencing locks',
         'Dual-lane priority queue lets heartbeats preempt bulk chunks',
-        'Hexagonal Ports & Adapters backed by 260 passing kernel tests'
+        'Hexagonal Ports & Adapters backed by 275 passing kernel tests'
       ]
     : [
         'IPv6 直连优先优化 + AES-256-GCM 虚拟隧道自动兜底',
         'RTT 单调校准时钟 + HLC 超前偏移拦截守卫',
         '桌面端 Host-Star 拓扑 + 保留信标 Epoch Fencing 锁定',
         '双车道背压流控队列让心跳帧绝对抢占大块分片',
-        'Ports & Adapters 六边形解耦，260 项内核测试全绿护航'
+        'Ports & Adapters 六边形解耦，275 项内核测试全绿护航'
       ]
 )
 
@@ -289,8 +289,8 @@ const pillars = computed<PillarItem[]>(() =>
           <p class="nexa-trusted-sub">
             {{
               isEn
-                ? 'Framework-agnostic TypeScript kernel verified across 23 test suites and 260 kernel assertions. Select any module to open its docs.'
-                : '不绑定任何前端框架，通过 23 组内核测试套、260 项工程验证。点击任意卡片直接进入对应技术文档。'
+                ? 'Framework-agnostic TypeScript kernel verified across 24 test suites and 275 kernel assertions. Select any module to open its docs.'
+                : '不绑定任何前端框架，通过 24 组内核测试套、275 项工程验证。点击任意卡片直接进入对应技术文档。'
             }}
           </p>
         </div>
@@ -510,8 +510,8 @@ const pillars = computed<PillarItem[]>(() =>
             <p class="nexa-footer-meta">
               {{
                 isEn
-                  ? 'MIT Licensed · prometheus-sync@0.2.0 · Verified SLSA Provenance'
-                  : 'MIT 开源协议 · prometheus-sync@0.2.0 · SLSA Provenance 已验证'
+                  ? 'MIT Licensed · prometheus-sync@0.3.1 · Verified SLSA Provenance'
+                  : 'MIT 开源协议 · prometheus-sync@0.3.1 · SLSA Provenance 已验证'
               }}
             </p>
           </footer>

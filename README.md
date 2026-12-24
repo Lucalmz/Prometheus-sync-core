@@ -79,5 +79,5 @@ npm publish --access public
 
 ### 方式二：GitHub Actions CI 自动发版（支持 npm OIDC Trusted Publishing 或 `NPM_TOKEN`）
 
-仓库已包含 [`.github/workflows/publish.yml`](.github/workflows/publish.yml)：推送 `v*` 标签（例如 `git tag v0.2.0 && git push --tags`）或在 Actions 页面手动触发时，会自动执行 `npm run type-check`、`npm test`、`npm run build` 并发布到 npm Registry。
+仓库已包含 [`.github/workflows/publish.yml`](.github/workflows/publish.yml)：推送 `v*` 标签（例如 `git tag v0.3.1 && git push --tags`）或在 Actions 页面手动触发时，会自动执行 `npm run type-check`、`npm test`、`npm run build` 并发布到 npm Registry。
 

@@ -82,6 +82,7 @@ export interface HostElectionControllerDeps {
   onWitnessMetadataDiscovered?: (witness: EventEpochWitnessRecord) => void | Promise<void>
   onHostClockAlignWithWitnesses?: (witnessPts: number[]) => void
   attachHostAuthoritySignature?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>>
+  getLocalHostKeyFingerprint?: () => string
   resolveCurrentUsername: () => string
   resolveCurrentUserId: () => string
   getClientPc: () => RTCPeerConnection | null
@@ -140,11 +141,15 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
       ...(extractRoomExtraMetadata(meta) ?? {}),
       ...(extractRoomExtraMetadata(extra) ?? {})
     }
+    const activeHostFp =
+      extra?.hostKeyFingerprint ||
+      (deps.getIsHostMode() ? deps.getLocalHostKeyFingerprint?.() || undefined : undefined)
     saveEpochWitnessRecord({
       inviteCode: code,
       authoritativeEventId: extra?.authoritativeEventId ?? meta?.id ?? '',
       eventName: extra?.eventName ?? meta?.name ?? '',
       hostUserId: extra?.hostUserId ?? meta?.hostId ?? '',
+      ...(activeHostFp ? { hostKeyFingerprint: activeHostFp } : {}),
       ...(Object.keys(mergedExtra).length > 0 ? { extra: mergedExtra } : {}),
       highestSeenEpoch: ep,
       activeHostSessionId: extra?.activeHostSessionId,
@@ -297,6 +302,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
         ...(stored?.extra ?? {})
       }
     })
+    const witnessFp = stored?.hostKeyFingerprint || (deps.getIsHostMode() ? deps.getLocalHostKeyFingerprint?.() || '' : '')
     return {
       ...(witnessExtra ?? {}),
       type: 'epoch_witness',
@@ -305,6 +311,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
       authoritativeEventId: stored?.authoritativeEventId || meta?.id || '',
       eventName: stored?.eventName || meta?.name || '',
       hostUserId: stored?.hostUserId || meta?.hostId || '',
+      ...(witnessFp ? { hostKeyFingerprint: witnessFp } : {}),
       ...(witnessExtra ? { extra: witnessExtra } : {}),
       activeHostSessionId: stored?.activeHostSessionId || activeHostSessionId || '',
       activeHostDeviceId: stored?.activeHostDeviceId || activeHostDeviceId || '',
@@ -598,19 +605,19 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
             sendSupersededNotice(data.sender, localEpoch, hostSessionId, localDeviceId)
           }
           await signaling?.send(buildEpochWitnessPayload(), data.sender)
-          await signaling?.send(
-            {
-              type: 'host_heartbeat',
-              hostSessionId,
-              deviceId: localDeviceId,
-              ecdhPublicKey: localEcdhPubHex,
-              timestamp: Date.now(),
-              hostEpoch: localEpoch,
-              username: deps.resolveCurrentUsername(),
-              userId: deps.resolveCurrentUserId()
-            },
-            data.sender
-          )
+          // Why: Sign immediate discovery replies so `?b=lan&hp=...` clients (no MQTT retained beacon)
+          // verify hostKeyMatchesPin on the first unicast frame instead of stalling until discovery timeout.
+          const signedDiscoveryBeat = await signControlPayload({
+            type: 'host_heartbeat',
+            hostSessionId,
+            deviceId: localDeviceId,
+            ecdhPublicKey: localEcdhPubHex,
+            timestamp: Date.now(),
+            hostEpoch: localEpoch,
+            username: deps.resolveCurrentUsername(),
+            userId: deps.resolveCurrentUserId()
+          })
+          await signaling?.send(signedDiscoveryBeat, data.sender)
         } else if (isStandbyHostMode) {
           await signaling?.send(buildEpochWitnessPayload(), data.sender)
         }
@@ -731,7 +738,8 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
           return
         }
         if (deps.getIsHostMode() && !isStandbyHostMode && data.hostSessionId !== hostSessionId) {
-          await signaling?.send({
+          // Why: Probe replies double as live Host proof during pinned room discovery; keep them ECDSA-signed.
+          const signedProbeBeat = await signControlPayload({
             type: 'host_heartbeat',
             hostSessionId,
             deviceId: localDeviceId,
@@ -741,6 +749,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
             username: deps.resolveCurrentUsername(),
             userId: deps.resolveCurrentUserId()
           })
+          await signaling?.send(signedProbeBeat)
         }
         return
       }
@@ -882,7 +891,9 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
                 )
               }
               sendSupersededNotice(data.sender, localEpoch, hostSessionId, localDeviceId)
-              await signaling?.send({
+              // Why: Tie-break assertions announce authoritative Host state and must carry ECDSA signatures
+              // so pinned peers/Standby Hosts can distinguish the real winner from spoofed heartbeats.
+              const signedAuthorityBeat = await signControlPayload({
                 type: 'host_heartbeat',
                 hostSessionId,
                 deviceId: localDeviceId,
@@ -892,6 +903,7 @@ export function createHostElectionController(deps: HostElectionControllerDeps) {
                 username: deps.resolveCurrentUsername(),
                 userId: deps.resolveCurrentUserId()
               })
+              await signaling?.send(signedAuthorityBeat)
               return
             }
           }

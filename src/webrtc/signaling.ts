@@ -755,36 +755,46 @@ export class SignalingChannel {
     const hasAny = Boolean(pub || fp || sig)
     if (!hasAny) return true
 
-    if (sig && !pub) {
-      log.warn(`[Security] Dropped ${label} from ${msg.sender}: hostSignature present without hostSigningPubKey`)
+    // Why: Requiring BOTH hostSigningPubKey and hostSignature whenever ANY authority field is present
+    // prevents a signature-stripping bypass where a room-HMAC-only attacker keeps the QR `&hp=`
+    // hostKeyFingerprint, drops hostSignature, and tricks discoverRoomWitness into matching the pin.
+    if (!pub || !sig) {
+      log.warn(`[Security] Dropped ${label} from ${msg.sender}: incomplete Host authority fields (requires both hostSigningPubKey and hostSignature)`)
       return false
     }
-    if (pub) {
-      const derivedFp = computeHostKeyFingerprint(pub)
-      if (!derivedFp) {
-        log.warn(`[Security] Dropped ${label} from ${msg.sender}: invalid hostSigningPubKey`)
+
+    const derivedFp = computeHostKeyFingerprint(pub)
+    if (!derivedFp) {
+      log.warn(`[Security] Dropped ${label} from ${msg.sender}: invalid hostSigningPubKey`)
+      return false
+    }
+    if (fp && fp !== derivedFp) {
+      log.warn(`[Security] Dropped ${label} from ${msg.sender}: hostKeyFingerprint mismatch`)
+      return false
+    }
+    msg.hostKeyFingerprint = derivedFp
+
+    if (hasSubtleCrypto()) {
+      const verified = await verifyHostAuthorityPayload(pub, msg, sig)
+      if (!verified) {
+        log.warn(`[Security] Dropped ${label} from ${msg.sender}: invalid Host ECDSA signature`)
         return false
       }
-      if (fp && fp !== derivedFp) {
-        log.warn(`[Security] Dropped ${label} from ${msg.sender}: hostKeyFingerprint mismatch`)
-        return false
-      }
-      if (sig && hasSubtleCrypto()) {
-        const verified = await verifyHostAuthorityPayload(pub, msg, sig)
-        if (!verified) {
-          log.warn(`[Security] Dropped ${label} from ${msg.sender}: invalid Host ECDSA signature`)
-          return false
-        }
-        // Mark via non-enumerable property so it never leaks into JSON serialization or extra metadata.
-        Object.defineProperty(msg, '_hostSignatureVerified', {
-          value: true,
-          enumerable: false,
-          configurable: true
-        })
-        if (!fp) {
-          msg.hostKeyFingerprint = derivedFp
-        }
-      }
+      // Mark via non-enumerable property so it never leaks into JSON serialization or extra metadata.
+      Object.defineProperty(msg, '_hostSignatureVerified', {
+        value: true,
+        enumerable: false,
+        configurable: true
+      })
+    } else {
+      // Why: Plain HTTP LAN non-secure contexts disable WebCrypto ECDSA verification, so mark
+      // complete signed Host authority frames separately to allow fingerprint matching without
+      // pretending cryptographic signature verification succeeded or trusting epoch_witness relays.
+      Object.defineProperty(msg, '_hostAuthorityFieldsPresent', {
+        value: true,
+        enumerable: false,
+        configurable: true
+      })
     }
     return true
   }

@@ -1,6 +1,6 @@
 {
   "name": "prometheus-sync",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "Prometheus Sync — Standalone P2P WebRTC + TinyBase CRDT + Calibrated Clock synchronization kernel SDK",
   "keywords": [
     "webrtc",
@@ -87,7 +87,7 @@
     "prepublishOnly": "npm run type-check && npm test && npm run build"
   },
   "dependencies": {
-    "mqtt": "^5.15.2",
+    "mqtt": "^5.18.1",
     "tinybase": "^10.1.0"
   },
   "devDependencies": {

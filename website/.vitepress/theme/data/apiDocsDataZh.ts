@@ -257,7 +257,11 @@ export const DOC_PAGE_OVERLAYS_ZH: Record<string, DocPageZhOverlay> = {
         ]
       },
       SignalingChannel: {
-        summary: '处理 PBKDF2-HMAC topic-v2 主题哈希、fail-closed HMAC 签名信封、强制 Nonce/Timestamp 与 NonceLruCache 防重放、保留 epoch_beacon 校验与入房前房间见证探测。'
+        summary: '处理 PBKDF2-HMAC topic-v2 主题哈希、fail-closed HMAC 签名信封、强制 Nonce/Timestamp 与 NonceLruCache 防重放、保留 epoch_beacon 校验、严格 ECDSA 控制面验签（携带任意权威字段时强制要求同时具备 hostSigningPubKey 与 hostSignature，杜绝去签绕过）以及支持 `&hp=` 指纹钉扎的入房前探测。',
+        notes: [
+          'RoomDiscoveryParams 支持传入 expectedHostKeyFingerprint（二维码 `&hp=` 的 16 位 hex Host ECDSA 公钥指纹）。',
+          'RoomDiscoveryResult 新增 signalingReachable、beaconOnly、hostSignatureVerified、hostKeyFingerprint 与 hostKeyMatchesPin（true | false | null）；未经 ECDSA 验签的 epoch_witness 转发包不会触发 pin 匹配通过。'
+        ]
       }
     }
   },
@@ -274,9 +278,9 @@ export const DOC_PAGE_OVERLAYS_ZH: Record<string, DocPageZhOverlay> = {
         ]
       },
       epochStore: {
-        summary: '协调启动探测窗口、保留任期信标、热备降级、见证节点去重、有界纪元围栏（MAX_VALID_HOST_EPOCH）及优雅 HOST_LEAVING 退场过渡。',
+        summary: '协调启动探测窗口、ECDSA 签名控制帧（含 discovery/probe 即时心跳回复）、热备降级、见证节点去重、异源 hostUserId/eventId 拒收、双端 MAX_UNVERIFIED_EPOCH_JUMP 与 MAX_VALID_HOST_EPOCH 围栏及优雅 HOST_LEAVING 退场过渡。',
         notes: [
-          '辅助守卫函数：extractRoomExtraMetadata、isPlaceholderEventId、isPlaceholderHostUserId。'
+          '辅助守卫与迁移工具：extractRoomExtraMetadata、isPlaceholderEventId、isPlaceholderHostUserId、migrateEpochWitnessCode。'
         ]
       }
     }
@@ -422,7 +426,8 @@ export const DOC_PAGE_OVERLAYS_ZH: Record<string, DocPageZhOverlay> = {
         summary: '提供完整 ECDH P-256、AES-GCM（强制 CSPRNG 随机 IV）、ECDSA、fail-closed HMAC-SHA256 与 Wire Protocol v2 PBKDF2-HMAC 主题哈希派生，并在缺少 crypto.subtle 时自动回退到 pureJsSha256、pureJsHmacSha256Bytes 与 pureJsPbkdf2Sha256。',
         notes: [
           'ECDH 与 SAS：generateEcdhKeyPair、exportEcdhPublicKey、importEcdhPublicKey、deriveSharedAesKey、encryptSignalingData、decryptSignalingData、computeSecurityFingerprint。',
-          'ECDSA：generateEcdsaKeyPair、exportEcdsaPublicKey、importEcdsaPublicKey、signDataEcdsa、verifyDataEcdsa。'
+          'ECDSA：generateEcdsaKeyPair、exportEcdsaPublicKey、importEcdsaPublicKey、signDataEcdsa、verifyDataEcdsa。',
+          'Host 控制面签名：computeHostKeyFingerprint、buildHostAuthorityCanonicalPayload、signHostAuthorityPayload、verifyHostAuthorityPayload。'
         ]
       },
       'logger-json': {

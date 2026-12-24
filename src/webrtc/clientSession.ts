@@ -44,6 +44,7 @@ import {
   MAX_VALID_HOST_EPOCH,
   type EventEpochWitnessRecord
 } from './epochStore'
+import { MAX_UNVERIFIED_EPOCH_JUMP } from './hostElection'
 import { createLogger } from '../utils/logger'
 
 const log = createLogger('WebRTC:Client')
@@ -932,17 +933,32 @@ export function createClientSession(ctx: ClientSessionContext) {
       return false
     }
 
+    // Why: Mirror the Host's MAX_UNVERIFIED_EPOCH_JUMP guard on Clients so an attacker knowing only
+    // inviteCode cannot poison Scout phones with an unsigned hostEpoch=999_999_999 and permanently
+    // fence out the legitimate Host (whose own election refuses the same bogus jump).
+    const isSigVerified = Boolean(data?._hostSignatureVerified)
+    const baselineEpoch = Math.max(1, highestSeen)
+    if (hasIncomingEpoch && !isSigVerified && incomingEpoch > baselineEpoch + MAX_UNVERIFIED_EPOCH_JUMP) {
+      log.warn(
+        `[Security] Client rejected suspicious unverified epoch jump (${incomingEpoch} vs highestSeen=${highestSeen}) on '${data.type}' from ${data.sender}`
+      )
+      return false
+    }
+
     if (incomingEpoch >= 1 && incomingEpoch >= highestSeen) {
       const meta = ctx.getCurrentEventMetadata?.()
       const mergedExtra = {
         ...(stored?.extra ?? {}),
         ...(extractRoomExtraMetadata(meta) ?? {})
       }
+      const incomingFp =
+        typeof data.hostKeyFingerprint === 'string' ? data.hostKeyFingerprint.trim().toLowerCase() : ''
       const updated = saveEpochWitnessRecord({
         inviteCode: code,
         authoritativeEventId: meta?.id || stored?.authoritativeEventId || '',
         eventName: meta?.name || stored?.eventName || '',
         hostUserId: data.userId || meta?.hostId || stored?.hostUserId || '',
+        ...(isSigVerified && incomingFp ? { hostKeyFingerprint: incomingFp } : {}),
         ...(Object.keys(mergedExtra).length > 0 ? { extra: mergedExtra } : {}),
         highestSeenEpoch: incomingEpoch,
         activeHostSessionId: data.newHostSessionId || data.hostSessionId || stored?.activeHostSessionId,
@@ -976,6 +992,7 @@ export function createClientSession(ctx: ClientSessionContext) {
           authoritativeEventId: stored?.authoritativeEventId || meta?.id || '',
           eventName: stored?.eventName || meta?.name || '',
           hostUserId: stored?.hostUserId || meta?.hostId || sas.clientHostUserId || '',
+          ...(stored?.hostKeyFingerprint ? { hostKeyFingerprint: stored.hostKeyFingerprint } : {}),
           ...(witnessExtra ? { extra: witnessExtra } : {}),
           activeHostSessionId: stored?.activeHostSessionId || ctx.getCurrentHostSessionId() || '',
           activeHostDeviceId: stored?.activeHostDeviceId || sas.clientHostDeviceId || '',
@@ -990,12 +1007,25 @@ export function createClientSession(ctx: ClientSessionContext) {
     if (data.type === 'epoch_superseded') {
       const code = (ctx.getCurrentInviteCode() || '').trim().toUpperCase()
       const incomingEp = Number(data.currentEpoch ?? data.hostEpoch ?? 0) || 0
-      if (code && incomingEp > 0) {
+      if (code && incomingEp > 0 && Number.isSafeInteger(incomingEp) && incomingEp <= MAX_VALID_HOST_EPOCH) {
         const stored = getEpochWitnessRecord(code)
-        if (incomingEp >= (stored?.highestSeenEpoch ?? 0)) {
+        const prevEpoch = stored?.highestSeenEpoch ?? 0
+        const isSigVerified = Boolean(data?._hostSignatureVerified)
+        // Why: Same anti-DoS jump bound as checkAndRecordIncomingHostEpoch so unsigned epoch_superseded
+        // broadcasts cannot permanently lock out the real Host on Scout phones.
+        if (!isSigVerified && incomingEp > Math.max(1, prevEpoch) + MAX_UNVERIFIED_EPOCH_JUMP) {
+          log.warn(
+            `[Security] Client rejected suspicious unverified epoch_superseded jump (${incomingEp} vs highestSeen=${prevEpoch}) from ${data.sender}`
+          )
+          return
+        }
+        const incomingFp =
+          typeof data.hostKeyFingerprint === 'string' ? data.hostKeyFingerprint.trim().toLowerCase() : ''
+        if (incomingEp >= prevEpoch) {
           const updated = saveEpochWitnessRecord({
             inviteCode: code,
             highestSeenEpoch: incomingEp,
+            ...(isSigVerified && incomingFp ? { hostKeyFingerprint: incomingFp } : {}),
             activeHostSessionId: data.activeHostSessionId,
             activeHostDeviceId: data.activeHostDeviceId
           })

@@ -138,9 +138,24 @@ const changelog = computed(() =>
   isZh.value
     ? [
         {
-          tag: 'v0.2.0',
-          text: '全面底层安全加固（R1–R17）、Wire Protocol v2 PBKDF2-HMAC 主题哈希升级，23 组 / 260 项内核测试全绿。',
+          tag: 'v0.3.1',
+          text: '强制 ECDSA 控制面完整签名防去签绕过、发现期即时心跳签名与客户端防跳变护盾，24 组 / 275 项内核测试全绿。',
           time: '当前'
+        },
+        {
+          tag: 'v0.3.0',
+          text: 'Host 控制面 ECDSA P-256 签名、防劫持 Epoch Fencing、QR 指纹钉扎（&hp=）与旧码见证迁移。',
+          time: '历史'
+        },
+        {
+          tag: 'v0.2.1',
+          text: 'CRDT 60 KiB keepalive 字节守卫、持久化冲刷安全与 Fail-Closed 入站鉴权钩子。',
+          time: '历史'
+        },
+        {
+          tag: 'v0.2.0',
+          text: '全面底层安全加固（R1–R17）、Wire Protocol v2 PBKDF2-HMAC 主题哈希升级。',
+          time: '历史'
         },
         {
           tag: 'v0.1.1',
@@ -151,28 +166,28 @@ const changelog = computed(() =>
           tag: 'v0.1.0',
           text: '零框架依赖同步内核 SDK 首次公开发布。',
           time: '发布'
-        },
-        {
-          tag: 'hlc-guard',
-          text: '入站未来时钟偏移隔离并自动下发 FORCE_CLOCK_RESYNC。',
-          time: 'crdt'
-        },
-        {
-          tag: 'virtual-dc',
-          text: 'AES-256-GCM 虚拟隧道兜底，UDP 恢复时零丢包热切回。',
-          time: 'webrtc'
-        },
-        {
-          tag: 'hexagonal',
-          text: '8 组可插拔宿主端口、命名空间隔离与 226 项内核测试全绿。',
-          time: 'core'
         }
       ]
     : [
         {
-          tag: 'v0.2.0',
-          text: 'Kernel security hardening (R1–R17), Wire Protocol v2 PBKDF2-HMAC topic derivation, and 23 suites / 260 passing tests.',
+          tag: 'v0.3.1',
+          text: 'Enforced full ECDSA signatures against pin-stripping, signed discovery heartbeats, and client jump bounds (24 suites / 275 tests).',
           time: 'now'
+        },
+        {
+          tag: 'v0.3.0',
+          text: 'ECDSA P-256 host authority signing, anti-hijack epoch fencing, QR key pinning (&hp=), and witness migration.',
+          time: 'prev'
+        },
+        {
+          tag: 'v0.2.1',
+          text: '60 KiB CRDT keepalive byte guard, safe persistence flush, and fail-closed inbound auth hook.',
+          time: 'prev'
+        },
+        {
+          tag: 'v0.2.0',
+          text: 'Kernel security hardening (R1–R17) and Wire Protocol v2 PBKDF2-HMAC topic derivation.',
+          time: 'prev'
         },
         {
           tag: 'v0.1.1',
@@ -183,21 +198,6 @@ const changelog = computed(() =>
           tag: 'v0.1.0',
           text: 'Initial public release of the standalone zero-framework sync kernel.',
           time: 'release'
-        },
-        {
-          tag: 'hlc-guard',
-          text: 'Inbound future-skew quarantine with automatic FORCE_CLOCK_RESYNC.',
-          time: 'crdt'
-        },
-        {
-          tag: 'virtual-dc',
-          text: 'AES-256-GCM encrypted tunnel fallback with zero-drop UDP cutback.',
-          time: 'webrtc'
-        },
-        {
-          tag: 'hexagonal',
-          text: '8 pluggable host ports, namespace isolation, 226 passing kernel tests.',
-          time: 'core'
         }
       ]
 )
@@ -309,7 +309,7 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
         <div class="prom-hero-left">
           <div class="prom-status-badge">
             <span class="prom-status-sq" aria-hidden="true"></span>
-            <span>{{ isZh ? 'V0.2.0 — 已发布 NPM · MIT 开源' : 'V0.2.0 — ON NPM · MIT LICENSED' }}</span>
+            <span>{{ isZh ? 'V0.3.1 — 已发布 NPM · MIT 开源' : 'V0.3.1 — ON NPM · MIT LICENSED' }}</span>
           </div>
 
           <h1 class="prom-hero-h1">
@@ -512,7 +512,7 @@ const asciiLogo = ` ____  ____   ___  __  __ _____ _____ _   _ _____ _   _  ____
       </nav>
 
       <div class="prom-footer-copy">
-        {{ isZh ? 'prometheus-sync v0.2.0 — MIT 开源协议' : 'prometheus-sync v0.2.0 — MIT licensed' }}
+        {{ isZh ? 'prometheus-sync v0.3.1 — MIT 开源协议' : 'prometheus-sync v0.3.1 — MIT licensed' }}
       </div>
     </footer>
   </div>

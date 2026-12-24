@@ -893,6 +893,10 @@ export function createWebRtcService<
       getCalibratedClock().alignHostWithWitnesses(witnessPts)
     },
     attachHostAuthoritySignature,
+    getLocalHostKeyFingerprint: () =>
+      localDeviceIdentity?.signingPubKey
+        ? computeHostKeyFingerprint(localDeviceIdentity.signingPubKey)
+        : '',
     resolveCurrentUsername,
     resolveCurrentUserId,
     getClientPc: () => clientPc,

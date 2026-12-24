@@ -1,6 +1,6 @@
 # `prometheus-sync` 接口与架构文档 (`API.md`)
 
-> **版本基线**：`prometheus-sync@0.3.0`  
+> **版本基线**：`prometheus-sync@0.3.1`  
 > **仓库地址**：`https://github.com/Lucalmz/Prometheus-sync-core`
 
 ---

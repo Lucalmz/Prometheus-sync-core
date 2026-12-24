@@ -103,7 +103,7 @@ export const DOC_PAGES: DocPage[] = [
     id: 'ai-guide',
     groupId: 'start',
     title: 'Overview & AI Guide',
-    module: 'prometheus-sync@0.2.0',
+    module: 'prometheus-sync@0.3.1',
     lead: 'Copy or download this pure-English Markdown spec and paste it directly into any AI coding assistant to generate accurate prometheus-sync integrations without hallucinated APIs.',
     isAiHome: true,
     sections: []
@@ -472,7 +472,11 @@ type TransportType = 'ipv6_p2p' | 'lan_p2p' | 'nat_p2p' | 'relay' | 'unknown'`,
         heading: 'SignalingChannel & discoverRoomWitness',
         kind: 'class',
         signature: 'class SignalingChannel | function discoverRoomWitness(params: RoomDiscoveryParams): Promise<RoomDiscoveryResult>',
-        summary: 'Handles PBKDF2-HMAC topic-v2 hashing, fail-closed HMAC envelopes, mandatory nonce/timestamp NonceLruCache replay rejection, retained epoch_beacon validation, and pre-join witness discovery.'
+        summary: 'Handles PBKDF2-HMAC topic-v2 hashing, fail-closed HMAC envelopes, mandatory nonce/timestamp NonceLruCache replay rejection, retained epoch_beacon validation, strict ECDSA host authority verification (both hostSigningPubKey and hostSignature required whenever any authority field is present), and pinned pre-join witness discovery.',
+        notes: [
+          'RoomDiscoveryParams accepts optional expectedHostKeyFingerprint (16-hex-char Host ECDSA SPKI SHA-256 pin from QR `&hp=`).',
+          'RoomDiscoveryResult exposes signalingReachable, beaconOnly, hostSignatureVerified, hostKeyFingerprint, and hostKeyMatchesPin (true | false | null); unverified epoch_witness relays never satisfy hostKeyMatchesPin.'
+        ]
       }
     ]
   },
@@ -499,10 +503,10 @@ type TransportType = 'ipv6_p2p' | 'lan_p2p' | 'nat_p2p' | 'relay' | 'unknown'`,
         id: 'epochStore',
         heading: 'createHostElectionController & epochStore',
         kind: 'function',
-        signature: 'createHostElectionController(deps) | MAX_VALID_HOST_EPOCH | getEpochWitnessRecord | getHighestSeenEpoch | saveEpochWitnessRecord',
-        summary: 'Coordinates startup probe windows, retained epoch beacons, standby demotion, Sybil-deduplicated witness clocks, bounded epoch fencing, and graceful HOST_LEAVING transitions.',
+        signature: 'createHostElectionController(deps) | MAX_VALID_HOST_EPOCH | MAX_UNVERIFIED_EPOCH_JUMP | getEpochWitnessRecord | getHighestSeenEpoch | saveEpochWitnessRecord | migrateEpochWitnessCode',
+        summary: 'Coordinates startup probe windows, ECDSA-signed host_hello/host_heartbeat/host_takeover/epoch_superseded/epoch_beacon control frames, standby demotion, Sybil-deduplicated witness clocks, anti-hijack hostUserId/eventId guards, bounded epoch fencing (host & client), and graceful HOST_LEAVING transitions.',
         notes: [
-          'Utility guards: extractRoomExtraMetadata, isPlaceholderEventId, isPlaceholderHostUserId.'
+          'Utility guards: extractRoomExtraMetadata, isPlaceholderEventId, isPlaceholderHostUserId, migrateEpochWitnessCode (upgrades persisted witness keys cleanly).'
         ]
       }
     ]
@@ -714,7 +718,8 @@ type TransportType = 'ipv6_p2p' | 'lan_p2p' | 'nat_p2p' | 'relay' | 'unknown'`,
         summary: 'Provides full ECDH P-256, AES-GCM (CSPRNG-enforced IVs), ECDSA, fail-closed HMAC-SHA256, and Wire Protocol v2 PBKDF2-HMAC topic derivation alongside pureJsSha256, pureJsHmacSha256Bytes, and pureJsPbkdf2Sha256 when crypto.subtle is unavailable.',
         notes: [
           'ECDH & SAS: generateEcdhKeyPair, exportEcdhPublicKey, importEcdhPublicKey, deriveSharedAesKey, encryptSignalingData, decryptSignalingData, computeSecurityFingerprint.',
-          'ECDSA: generateEcdsaKeyPair, exportEcdsaPublicKey, importEcdsaPublicKey, signDataEcdsa, verifyDataEcdsa.'
+          'ECDSA: generateEcdsaKeyPair, exportEcdsaPublicKey, importEcdsaPublicKey, signDataEcdsa, verifyDataEcdsa.',
+          'Host authority signing: computeHostKeyFingerprint, buildHostAuthorityCanonicalPayload, signHostAuthorityPayload, verifyHostAuthorityPayload.'
         ]
       },
       {

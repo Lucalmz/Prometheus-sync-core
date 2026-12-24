@@ -1,4 +1,5 @@
 import { SignalingChannel, type EpochBeaconPayload } from './signaling'
+import { hasSubtleCrypto } from '../utils/crypto'
 import {
   extractRoomExtraMetadata,
   getEpochWitnessRecord,
@@ -98,6 +99,37 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
   let finishDiscovery!: () => void
   let discoveryTimer: ReturnType<typeof setTimeout> | null = null
 
+  const attachAuthorityFlags = (target: Record<string, unknown>, source: unknown): Record<string, unknown> => {
+    // Why: Preserve both `_hostSignatureVerified` (HTTPS/WebCrypto) and `_hostAuthorityFieldsPresent`
+    // (plain-HTTP LAN fallback where SubtleCrypto is absent) so pinned discovery enforces full-field
+    // authority checks consistently across wrapper objects.
+    Object.defineProperty(target, '_hostSignatureVerified', {
+      value: Boolean((source as any)?._hostSignatureVerified),
+      enumerable: false
+    })
+    Object.defineProperty(target, '_hostAuthorityFieldsPresent', {
+      value: Boolean((source as any)?._hostAuthorityFieldsPresent),
+      enumerable: false
+    })
+    return target
+  }
+
+  const persistDiscoveredWitness = () => {
+    if (authoritativeEventId && !isPlaceholderEventId(authoritativeEventId)) {
+      saveEpochWitnessRecord({
+        inviteCode: cleanCode,
+        authoritativeEventId,
+        eventName,
+        hostUserId,
+        ...(observedHostKeyFingerprint ? { hostKeyFingerprint: observedHostKeyFingerprint } : {}),
+        ...(extra ? { extra } : {}),
+        highestSeenEpoch,
+        activeHostSessionId,
+        activeHostDeviceId
+      })
+    }
+  }
+
   const absorbWitness = (data: {
     authoritativeEventId?: string
     eventName?: string
@@ -117,13 +149,23 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
     const incomingFp =
       typeof data.hostKeyFingerprint === 'string' ? data.hostKeyFingerprint.trim().toLowerCase() : ''
     const isSigVerified = Boolean((data as any)?._hostSignatureVerified)
+    const isAuthenticatedHostPin = hasSubtleCrypto()
+      ? isSigVerified
+      : Boolean((data as any)?._hostAuthorityFieldsPresent)
 
     if (expectedPin) {
+      // Why: Only an ECDSA-verified Host authority frame (or full signed-field Host frame in HTTP LAN
+      // contexts lacking WebCrypto) may satisfy sawPinMatch. Unverified epoch_witness peer relays must
+      // never confirm a QR `&hp=` pin or overwrite a legitimate signed Host match.
       if (incomingFp) {
         if (incomingFp === expectedPin) {
-          sawPinMatch = true
+          if (isAuthenticatedHostPin) {
+            sawPinMatch = true
+          }
         } else {
-          sawPinMismatch = true
+          if (isAuthenticatedHostPin) {
+            sawPinMismatch = true
+          }
           // Do not overwrite pinned room metadata or witness storage with a mismatched Host key.
           if (!observedHostKeyFingerprint) {
             observedHostKeyFingerprint = incomingFp
@@ -179,20 +221,12 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
       hasLiveHost = true
     }
 
-    // Only persist discovered metadata locally when no conflicting pin was observed.
-    const canPersist = !expectedPin || sawPinMatch || !sawPinMismatch
-    if (canPersist && authoritativeEventId && !isPlaceholderEventId(authoritativeEventId)) {
-      saveEpochWitnessRecord({
-        inviteCode: cleanCode,
-        authoritativeEventId,
-        eventName,
-        hostUserId,
-        ...(observedHostKeyFingerprint ? { hostKeyFingerprint: observedHostKeyFingerprint } : {}),
-        ...(extra ? { extra } : {}),
-        highestSeenEpoch,
-        activeHostSessionId,
-        activeHostDeviceId
-      })
+    // Why: When `&hp=` pinning is active, never write room claims to localStorage until an
+    // authenticated Host frame matches the pin. Persisting after `sawPinMatch` flips true also
+    // captures an `epoch_witness` UUID that arrived slightly before the Host's signed heartbeat.
+    const canPersist = !expectedPin || sawPinMatch
+    if (canPersist) {
+      persistDiscoveredWitness()
     }
     return true
   }
@@ -237,22 +271,19 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
         },
         onEpochBeacon: (beacon: EpochBeaconPayload) => {
           const beaconExtra = extractRoomExtraMetadata(beacon)
-          const beaconRecord: Record<string, unknown> = {
-            authoritativeEventId: beacon.authoritativeEventId,
-            eventName: beacon.eventName,
-            hostUserId: beacon.hostUserId,
-            ...(beacon.hostKeyFingerprint ? { hostKeyFingerprint: beacon.hostKeyFingerprint } : {}),
-            ...(beaconExtra ? { extra: beaconExtra } : {}),
-            hostEpoch: beacon.hostEpoch,
-            hostSessionId: beacon.hostSessionId,
-            deviceId: beacon.hostDeviceId
-          }
-          if ((beacon as any)?._hostSignatureVerified) {
-            Object.defineProperty(beaconRecord, '_hostSignatureVerified', {
-              value: true,
-              enumerable: false
-            })
-          }
+          const beaconRecord = attachAuthorityFlags(
+            {
+              authoritativeEventId: beacon.authoritativeEventId,
+              eventName: beacon.eventName,
+              hostUserId: beacon.hostUserId,
+              ...(beacon.hostKeyFingerprint ? { hostKeyFingerprint: beacon.hostKeyFingerprint } : {}),
+              ...(beaconExtra ? { extra: beaconExtra } : {}),
+              hostEpoch: beacon.hostEpoch,
+              hostSessionId: beacon.hostSessionId,
+              deviceId: beacon.hostDeviceId
+            },
+            beacon
+          )
           absorbWitness(beaconRecord, false)
         },
         onMessage: (rawData: any) => {
@@ -270,7 +301,7 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
             }
           } else if (rawData.type === 'host_heartbeat' || rawData.type === 'host_hello') {
             const accepted = absorbWitness(
-              Object.defineProperty(
+              attachAuthorityFlags(
                 {
                   hostUserId: rawData.userId,
                   hostEpoch: rawData.hostEpoch,
@@ -278,8 +309,7 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
                   deviceId: rawData.deviceId,
                   ...(rawData.hostKeyFingerprint ? { hostKeyFingerprint: rawData.hostKeyFingerprint } : {})
                 },
-                '_hostSignatureVerified',
-                { value: Boolean(rawData._hostSignatureVerified), enumerable: false }
+                rawData
               ),
               true
             )
@@ -293,15 +323,14 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
             }
           } else if (rawData.type === 'epoch_superseded') {
             const accepted = absorbWitness(
-              Object.defineProperty(
+              attachAuthorityFlags(
                 {
                   hostEpoch: rawData.currentEpoch,
                   activeHostSessionId: rawData.activeHostSessionId,
                   activeHostDeviceId: rawData.activeHostDeviceId,
                   ...(rawData.hostKeyFingerprint ? { hostKeyFingerprint: rawData.hostKeyFingerprint } : {})
                 },
-                '_hostSignatureVerified',
-                { value: Boolean(rawData._hostSignatureVerified), enumerable: false }
+                rawData
               ),
               true
             )
@@ -332,29 +361,33 @@ export async function discoverRoomWitness(params: RoomDiscoveryParams): Promise<
   const found = Boolean(
     (authoritativeEventId && !isPlaceholderEventId(authoritativeEventId)) || highestSeenEpoch > 0
   )
+  // Why: Any `&hp=` QR code originates from an ECDSA-capable Host, so if signaling returned
+  // room claims (`found`) or a mismatched key without a single authenticated pin match,
+  // fail closed (`false`) to block unsigned `epoch_witness` / signature-omission spoofing.
   const hostKeyMatchesPin: boolean | null = expectedPin
     ? sawPinMatch
       ? true
-      : sawPinMismatch
+      : sawPinMismatch || found
         ? false
         : null
     : null
+  const pinRejected = Boolean(expectedPin && hostKeyMatchesPin === false)
 
   return {
-    found,
-    hasLiveHost,
+    found: pinRejected ? false : found,
+    hasLiveHost: pinRejected ? false : hasLiveHost,
     signalingReachable,
-    beaconOnly: found && !hasLiveHost,
+    beaconOnly: pinRejected ? false : found && !hasLiveHost,
     hostSignatureVerified,
     ...(observedHostKeyFingerprint ? { hostKeyFingerprint: observedHostKeyFingerprint } : {}),
     hostKeyMatchesPin,
-    authoritativeEventId,
+    authoritativeEventId: pinRejected ? '' : authoritativeEventId,
     eventName,
-    hostUserId,
-    ...(extra ? { extra } : {}),
-    highestSeenEpoch,
-    activeHostSessionId,
-    activeHostDeviceId,
-    witnessMaxHlcPts: Array.from(witnessMaxHlcPts.values())
+    hostUserId: pinRejected ? '' : hostUserId,
+    ...(extra && !pinRejected ? { extra } : {}),
+    highestSeenEpoch: pinRejected ? 0 : highestSeenEpoch,
+    activeHostSessionId: pinRejected ? undefined : activeHostSessionId,
+    activeHostDeviceId: pinRejected ? undefined : activeHostDeviceId,
+    witnessMaxHlcPts: pinRejected ? [] : Array.from(witnessMaxHlcPts.values())
   }
 }
